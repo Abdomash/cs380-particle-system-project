@@ -1,0 +1,13 @@
+[project]
+name = "particle-benchmark-plots"
+version = "0.1.0"
+description = "Figures and summary tables for the CUDA particle system benchmarks"
+requires-python = ">=3.11"
+dependencies = [
+    "matplotlib>=3.9,<4",
+    "pandas>=2.2,<3",
+    "numpy>=1.26",
+]
+
+[tool.uv]
+package = false
