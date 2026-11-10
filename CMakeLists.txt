@@ -54,9 +54,16 @@ if(MSVC)  # CUB (CUDA 13+) requires the standard-conforming preprocessor
     target_compile_options(particles_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>)
 endif()
 
+# ---------------------------------------------------------------- UI layer
+# Dear ImGui panels for the interactive viewer (src/ui). Only the viewer uses it.
+file(GLOB UI_SOURCES CONFIGURE_DEPENDS src/ui/*)
+add_library(particles_ui STATIC ${UI_SOURCES})
+target_link_libraries(particles_ui PUBLIC particles_core imgui)
+target_compile_definitions(particles_ui PRIVATE IMGUI_FONT_DIR="${imgui_SOURCE_DIR}/misc/fonts")
+
 # ---------------------------------------------------------------- programs
 add_executable(particles src/app/main.cpp src/app/selftest.cpp)
-target_link_libraries(particles PRIVATE particles_core imgui)
+target_link_libraries(particles PRIVATE particles_core particles_ui)
 
 add_executable(particles_bench src/bench/bench_main.cpp src/bench/results.h src/bench/results.cpp)
 target_link_libraries(particles_bench PRIVATE particles_core)
@@ -72,6 +79,7 @@ add_test(NAME e2e COMMAND particles --selftest --hidden)
 set_target_properties(particles particles_bench particles_tests PROPERTIES
     FOLDER "Apps" VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 set_target_properties(particles_core PROPERTIES FOLDER "Core")
+set_target_properties(particles_ui PROPERTIES FOLDER "UI")
 set_target_properties(glad imgui glfw glm update_mappings PROPERTIES FOLDER "Third Party")
-source_group(TREE ${CMAKE_SOURCE_DIR}/src PREFIX "src" FILES ${CORE_SOURCES})
+source_group(TREE ${CMAKE_SOURCE_DIR}/src PREFIX "src" FILES ${CORE_SOURCES} ${UI_SOURCES})
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT particles)

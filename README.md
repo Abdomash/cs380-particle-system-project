@@ -201,6 +201,7 @@ This generates the Visual Studio solution `build\CS380_ParticleSystem.slnx` (Vis
 |---|---|
 | **Apps** | `particles` (viewer, startup project), `particles_bench`, `particles_tests` |
 | **Core** | `particles_core`, with filters `common`, `scan`, `sort`, `sim`, `render`, `app` |
+| **UI** | `particles_ui`: the viewer's Dear ImGui panels (`src/ui`) |
 | **Third Party** | `glad`, `glfw`, `glm`, `imgui` |
 
 To run the tests or benchmarks, right-click `particles_tests` or `particles_bench` and choose **Set as Startup Project**. Programs start in the repository root. New files in the `src/` folders are picked up automatically on the next build.
@@ -229,9 +230,10 @@ The build targets the GPU in your machine. For another GPU, add `-DCMAKE_CUDA_AR
 | Scroll | Zoom |
 | <kbd>Space</kbd> | Pause |
 | <kbd>R</kbd> | Restart the scene |
-| <kbd>H</kbd> | Hide the panel |
+| <kbd>H</kbd> | Hide the panels |
+| <kbd>Ctrl</kbd> <kbd>+</kbd> / <kbd>-</kbd> | Make the UI larger or smaller (<kbd>Ctrl</kbd> <kbd>0</kbd> resets) |
 
-The panel changes the scene, particle count, pipeline mode, sort algorithm, digit width and key width, and shows the time spent in each stage. All command-line options are listed at the top of [`src/app/main.cpp`](src/app/main.cpp).
+The left panel changes the scene, particle count, pipeline mode, sort algorithm, digit width and key width. The right panel shows the frame rate and the time spent in each stage. Drag a panel's inner edge to resize it, or click the arrow in its title to collapse it. The UI scales with the monitor's DPI and resolution. All command-line options are listed at the top of [`src/app/main.cpp`](src/app/main.cpp).
 
 ## Testing
 

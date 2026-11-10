@@ -8,8 +8,6 @@
 //
 // Mouse: left-drag orbits, wheel zooms. Space pauses, R restarts, H hides the UI.
 #include <imgui.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_opengl3.h>
 
 #include <cstdio>
 #include <cmath>
@@ -19,6 +17,7 @@
 
 #include "app/pipeline.h"
 #include "common/image_io.h"
+#include "ui/ui.h"
 
 int runSelfTest(GLFWwindow* window);
 
@@ -98,78 +97,19 @@ void applySceneCamera(Camera& cam, const Scene& s) {
     cam.pitch = s.cameraPitch;
 }
 
-// Rolling average of the stage times for a readable UI.
-struct Smoothed {
-    StageTimes t;
-    double frameMs = 0;
-    void add(const StageTimes& s, double frame) {
-        const double k = 0.05;
-        t.sim += k * (s.sim - t.sim);
-        t.keys += k * (s.keys - t.keys);
-        t.sort += k * (s.sort - t.sort);
-        t.transfer += k * (s.transfer - t.transfer);
-        t.draw += k * (s.draw - t.draw);
-        frameMs += k * (frame - frameMs);
+// Resizes the window to ~75% of the primary monitor (16:9) and centers it.
+void fitWindowToMonitor(GLFWwindow* window) {
+    GLFWmonitor* mon = glfwGetPrimaryMonitor();
+    const GLFWvidmode* mode = mon ? glfwGetVideoMode(mon) : nullptr;
+    if (!mode) return;
+    int w = mode->width * 3 / 4, h = w * 9 / 16;
+    if (h > mode->height * 3 / 4) {
+        h = mode->height * 3 / 4;
+        w = h * 16 / 9;
     }
-};
-
-void drawUi(Pipeline& pipe, Options& o, Viewer& v, const Smoothed& sm, float& alphaScale, float& sizeScale) {
-    ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(360, 0), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Particles");
-
-    int sceneIdx = (int)o.scene;
-    const char* sceneNames[] = {"fountain", "galaxy", "smoke", "swarm"};
-    if (ImGui::Combo("scene", &sceneIdx, sceneNames, 4)) {
-        o.scene = (SceneId)sceneIdx;
-        v.restart = true;
-    }
-    int log2n = 0;
-    while ((1 << (log2n + 1)) <= o.n) ++log2n;
-    if (ImGui::SliderInt("log2(particles)", &log2n, 12, 24)) {
-        o.n = 1 << log2n;
-        v.restart = true;
-    }
-    ImGui::Text("%d particles", pipe.size());
-
-    PipelineConfig cfg = pipe.config();
-    int mode = (int)cfg.mode;
-    const char* modes[] = {"CPU (sim + std::sort + upload)", "GPU + host round trip", "GPU + CUDA-GL interop"};
-    ImGui::Combo("pipeline", &mode, modes, 3);
-    cfg.mode = (PipelineMode)mode;
-    ImGui::Checkbox("depth sort", &cfg.sortEnabled);
-    if (cfg.mode != PipelineMode::Cpu) {
-        int algo = (int)cfg.sortAlgo;
-        const char* algos[] = {"cpu_std_sort (download)", "bitonic_global", "bitonic_shared", "radix_split",
-                               "radix_block_smem", "radix_block_warp", "radix_block_coarse", "cub"};
-        ImGui::Combo("sort algorithm", &algo, algos, 8);
-        cfg.sortAlgo = (SortAlgo)algo;
-        if (cfg.sortAlgo == SortAlgo::RadixBlockCoarse) {
-            int bitsIdx = cfg.radixBits == 1 ? 0 : cfg.radixBits == 2 ? 1 : cfg.radixBits == 4 ? 2 : 3;
-            const char* bitsNames[] = {"1", "2", "4", "8"};
-            ImGui::Combo("radix digit bits", &bitsIdx, bitsNames, 4);
-            cfg.radixBits = 1 << bitsIdx;
-        }
-        ImGui::Checkbox("fuse key generation into sim", &cfg.fusedKeys);
-        bool k16 = cfg.keyBits == 16;
-        ImGui::Checkbox("16-bit depth keys", &k16);
-        cfg.keyBits = k16 ? 16 : 32;
-    }
-    pipe.setConfig(cfg);
-    ImGui::SliderFloat("opacity", &alphaScale, 0.05f, 4.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-    ImGui::SliderFloat("point size", &sizeScale, 0.2f, 5.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-
-    ImGui::Separator();
-    ImGui::Text("frame   %7.2f ms (%5.0f fps)", sm.frameMs, sm.frameMs > 0 ? 1000.0 / sm.frameMs : 0.0);
-    ImGui::Text("sim     %7.3f ms", sm.t.sim);
-    ImGui::Text("keys    %7.3f ms", sm.t.keys);
-    ImGui::Text("sort    %7.3f ms", sm.t.sort);
-    ImGui::Text("transfer%7.3f ms", sm.t.transfer);
-    ImGui::Text("draw    %7.3f ms", sm.t.draw);
-    ImGui::Separator();
-    ImGui::TextWrapped("Drag: orbit  Wheel: zoom  Space: pause  R: restart  H: hide UI");
-    ImGui::TextWrapped("Turn off depth sort to see the blending artifacts it fixes.");
-    ImGui::End();
+    if (w <= 1280) return;
+    glfwSetWindowSize(window, w, h);
+    glfwSetWindowPos(window, (mode->width - w) / 2, (mode->height - h) / 2);
 }
 
 }  // namespace
@@ -185,6 +125,9 @@ int main(int argc, char** argv) {
         return rc;
     }
 
+    // Interactive runs open at a size that suits the monitor; scripted runs keep 1280x720.
+    if (!o.hidden && o.frames < 0) fitWindowToMonitor(window);
+
     Renderer renderer;
     renderer.init(width, height);
     Viewer v;
@@ -195,16 +138,12 @@ int main(int argc, char** argv) {
         vw->cam.distance *= (float)std::pow(0.9, dy);
     });
 
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGui::GetIO().IniFilename = nullptr;
-    ImGui_ImplGlfw_InitForOpenGL(window, true);
-    ImGui_ImplOpenGL3_Init("#version 460");
+    ui::init(window);
 
     Pipeline pipe(renderer);
     pipe.reset(o.scene, o.n, o.cfg, o.attractors);
     applySceneCamera(v.cam, pipe.scene());
-    Smoothed sm;
+    ui::FrameStats sm;
     float alphaScale = 1.f, sizeScale = 1.f;
     double last = glfwGetTime();
     bool prevSpace = false, prevR = false, prevH = false;
@@ -223,9 +162,18 @@ int main(int argc, char** argv) {
         bool r = glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS;
         bool h = glfwGetKey(window, GLFW_KEY_H) == GLFW_PRESS;
         if (!ImGui::GetIO().WantCaptureKeyboard) {
-            if (space && !prevSpace) v.paused = !v.paused;
-            if (r && !prevR) v.restart = true;
-            if (h && !prevH) v.showUi = !v.showUi;
+            if (space && !prevSpace) {
+                v.paused = !v.paused;
+                ui::toast(v.paused ? "Paused" : "Resumed");
+            }
+            if (r && !prevR) {
+                v.restart = true;
+                ui::toast("Restarted");
+            }
+            if (h && !prevH) {
+                v.showUi = !v.showUi;
+                ui::toast(v.showUi ? "Panels shown" : "Panels hidden  \xC2\xB7  press H to show them");
+            }
         }
         prevSpace = space;
         prevR = r;
@@ -270,20 +218,12 @@ int main(int argc, char** argv) {
             break;
         }
 
-        if (v.showUi) {
-            ImGui_ImplOpenGL3_NewFrame();
-            ImGui_ImplGlfw_NewFrame();
-            ImGui::NewFrame();
-            drawUi(pipe, o, v, sm, alphaScale, sizeScale);
-            ImGui::Render();
-            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        }
+        ui::Model m{pipe, o.scene, o.n, v.restart, v.paused, alphaScale, sizeScale, sm, v.showUi};
+        ui::drawFrame(m);
         glfwSwapBuffers(window);
     }
 
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImGui::DestroyContext();
+    ui::shutdown();
     destroyGlWindow(window);
     return 0;
 }
