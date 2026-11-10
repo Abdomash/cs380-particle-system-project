@@ -180,22 +180,47 @@ Measured on an RTX 5080 with CUDA 13.3. Each time is the median of 20 runs. The 
 
 GLFW, GLM and Dear ImGui are downloaded on the first configure. The glad OpenGL loader is included.
 
-### Build and run
+### Get the code
+
+Clone onto a Windows drive. MSVC and nvcc don't work well from a WSL path (`\\wsl.localhost\...`).
 
 ```powershell
-.\scripts\build.ps1      # configure + Release build
-.\scripts\test.ps1       # unit tests + end-to-end test
-.\scripts\run.ps1        # open the viewer
+git clone git@github.com:Abdomash/cs380-particle-system-project.git
+cd cs380-particle-system-project
 ```
 
-The build targets the GPU in your machine. For another GPU, configure with `-DCMAKE_CUDA_ARCHITECTURES=<arch>`.
+### Build
+
+```powershell
+cmake -S . -B build
+```
+
+This generates the Visual Studio solution `build\CS380_ParticleSystem.slnx` (Visual Studio 2026). Open it, pick **Release**, and press <kbd>F5</kbd> to run the viewer. For a classic `.sln` for Visual Studio 2022, add `-G "Visual Studio 17 2022"`.
+
+| Solution folder | Projects |
+|---|---|
+| **Apps** | `particles` (viewer, startup project), `particles_bench`, `particles_tests` |
+| **Core** | `particles_core`, with filters `common`, `scan`, `sort`, `sim`, `render`, `app` |
+| **Third Party** | `glad`, `glfw`, `glm`, `imgui` |
+
+To run the tests or benchmarks, right-click `particles_tests` or `particles_bench` and choose **Set as Startup Project**. Programs start in the repository root. New files in the `src/` folders are picked up automatically on the next build.
+
+Or build and run from the command line:
+
+```powershell
+cmake --build build --config Release
+ctest --test-dir build -C Release      # unit tests + end-to-end test
+.\build\Release\particles.exe          # open the viewer
+```
+
+The build targets the GPU in your machine. For another GPU, add `-DCMAKE_CUDA_ARCHITECTURES=<arch>` to the first command.
 
 ### Viewer
 
 ```powershell
-.\scripts\run.ps1 --scene smoke --n 2000000             # 2M particles
-.\scripts\run.ps1 --scene fountain --sort none          # see the artifacts without sorting
-.\scripts\run.ps1 --scene galaxy --frames 300 --screenshot galaxy.png
+.\build\Release\particles.exe --scene smoke --n 2000000       # 2M particles
+.\build\Release\particles.exe --scene fountain --sort none    # see the artifacts without sorting
+.\build\Release\particles.exe --scene galaxy --frames 300 --screenshot galaxy.png
 ```
 
 | Control | Action |
@@ -215,7 +240,7 @@ The panel changes the scene, particle count, pipeline mode, sort algorithm, digi
 | Unit | `particles_tests.exe` | Every GPU version against a CPU reference. No window needed. |
 | End to end | `particles.exe --selftest` | The full pipeline in a hidden OpenGL window. |
 
-`.\scripts\test.ps1` runs both, and so does `ctest --test-dir build -C Release`.
+`ctest --test-dir build -C Release` runs both.
 
 <details>
 <summary><b>What the tests cover</b></summary>
@@ -238,9 +263,9 @@ The panel changes the scene, particle count, pipeline mode, sort algorithm, digi
 ## Benchmarks
 
 ```powershell
-.\scripts\bench.ps1                                # everything (~5 min)
-.\scripts\bench.ps1 -Quick                         # fewer sizes and runs (~30 s)
-.\scripts\bench.ps1 -Experiments sort,radix_bits   # selected experiments
+.\build\Release\particles_bench.exe                              # everything (~5 min)
+.\build\Release\particles_bench.exe --quick                      # fewer sizes and runs (~30 s)
+.\build\Release\particles_bench.exe --experiments sort,radix_bits # selected experiments
 ```
 
 | Experiment | Measures |
@@ -323,7 +348,7 @@ src/
 ├── app/      frame pipeline, viewer, end-to-end test
 └── bench/    benchmark runner and result writer
 tests/        unit tests
+third_party/  glad OpenGL loader
 analysis/     plotting and summary scripts (Python, uv)
-scripts/      PowerShell commands: build, test, run, bench
 results/      benchmark runs (CSV, figures, screenshots)
 ```
