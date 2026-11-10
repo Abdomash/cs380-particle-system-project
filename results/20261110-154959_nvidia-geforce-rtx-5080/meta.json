@@ -1,0 +1,10 @@
+{
+"run": {"started": "2026-11-10T15:49:59", "command": "C:\\Users\\abdom\\dev\\cs380-particles\\build\\Release\\particles_bench.exe", "experiments": ["key_bits", "pipeline", "radix_bits", "scan", "sim", "sim_attractors", "sort", "sort_dist", "visual"], "quick": false, "reps": 20, "warmup": 3, "cpu_reps": 5, "max_log2": 24},
+"system": {
+  "gpu": {"name": "NVIDIA GeForce RTX 5080", "compute_capability": "12.0", "sm_count": 84, "global_mem_mib": 16302, "clock_mhz": 2730, "mem_clock_mhz": 15001, "mem_bus_bits": 256, "peak_bandwidth_gbs": 960.064},
+  "cpu": {"name": "AMD Ryzen 9 9950X3D 16-Core Processor", "threads": 32},
+  "cuda": {"driver": 13030, "runtime": 13030, "toolkit": "13.3.73"},
+  "build": {"type": "Release", "cxx_compiler": "MSVC 19.50.35723.0"},
+  "git": {"commit": "", "dirty": false}
+}
+}

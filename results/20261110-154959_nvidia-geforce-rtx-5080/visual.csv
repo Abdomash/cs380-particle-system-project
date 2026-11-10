@@ -1,0 +1,17 @@
+experiment,variant,n,distribution,param,param_value,metric,rep,value
+visual,unsorted,1048576,fountain,-,-,mean_abs_diff,0,2.00191
+visual,unsorted,1048576,fountain,-,-,changed_pixel_fraction,0,0.132253
+visual,sorted16,1048576,fountain,-,-,mean_abs_diff,0,0.00601092
+visual,sorted16,1048576,fountain,-,-,changed_pixel_fraction,0,0
+visual,unsorted,1048576,galaxy,-,-,mean_abs_diff,0,2.17814
+visual,unsorted,1048576,galaxy,-,-,changed_pixel_fraction,0,0.11606
+visual,sorted16,1048576,galaxy,-,-,mean_abs_diff,0,0.00682617
+visual,sorted16,1048576,galaxy,-,-,changed_pixel_fraction,0,1.08507e-06
+visual,unsorted,1048576,smoke,-,-,mean_abs_diff,0,0.520042
+visual,unsorted,1048576,smoke,-,-,changed_pixel_fraction,0,0.0412402
+visual,sorted16,1048576,smoke,-,-,mean_abs_diff,0,0.000978371
+visual,sorted16,1048576,smoke,-,-,changed_pixel_fraction,0,0
+visual,unsorted,1048576,swarm,-,-,mean_abs_diff,0,2.78032
+visual,unsorted,1048576,swarm,-,-,changed_pixel_fraction,0,0.164426
+visual,sorted16,1048576,swarm,-,-,mean_abs_diff,0,0.00146991
+visual,sorted16,1048576,swarm,-,-,changed_pixel_fraction,0,1.08507e-06
