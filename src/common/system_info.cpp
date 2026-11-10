@@ -47,6 +47,18 @@ std::string cpuBrand() {
     return r;
 }
 
+std::string compilerName() {
+#if defined(_MSC_FULL_VER)
+    return "MSVC " + std::to_string(_MSC_FULL_VER);
+#elif defined(__clang__)
+    return std::string("Clang ") + __clang_version__;
+#elif defined(__GNUC__)
+    return std::string("GCC ") + __VERSION__;
+#else
+    return "unknown";
+#endif
+}
+
 }  // namespace
 
 std::string jsonEscape(const std::string& s) {
@@ -93,10 +105,9 @@ std::string systemInfoJson() {
       << ", \"peak_bandwidth_gbs\": " << 2.0 * memClockKHz * 1e3 * (busWidth / 8) / 1e9 << "},\n";
     j << "  \"cpu\": {\"name\": \"" << jsonEscape(cpuBrand()) << "\", \"threads\": "
       << std::thread::hardware_concurrency() << "},\n";
-    j << "  \"cuda\": {\"driver\": " << driver << ", \"runtime\": " << runtime << ", \"toolkit\": \""
-      << PARTICLES_CUDA_VERSION << "\"},\n";
-    j << "  \"build\": {\"type\": \"" << buildType << "\", \"cxx_compiler\": \"" << PARTICLES_CXX_COMPILER
-      << "\"},\n";
+    j << "  \"cuda\": {\"driver\": " << driver << ", \"runtime\": " << runtime << ", \"toolkit\": " << CUDART_VERSION
+      << "},\n";
+    j << "  \"build\": {\"type\": \"" << buildType << "\", \"cxx_compiler\": \"" << compilerName() << "\"},\n";
     j << "  \"git\": {\"commit\": \"" << jsonEscape(commit) << "\", \"dirty\": " << (dirty.empty() ? "false" : "true")
       << "}\n";
     j << "}";
