@@ -5,3 +5,6 @@ out/
 __pycache__/
 .venv/
 analysis/figures/
+bin/
+screenshots/
+build-release/
