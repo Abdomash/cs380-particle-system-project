@@ -16,7 +16,9 @@ and writes, into <run>/figures/ unless --output is given:
     sim_attractors          simulation cost vs attractor count
     pipeline_frame          full frame time vs particle count, per pipeline mode
     pipeline_breakdown      where a frame's time goes, per mode
-    visual_comparison       sorted vs unsorted renders of every scene
+    oit_cost                frame and draw time: sorted vs unsorted vs OIT, galaxy and smoke
+    oit_quality             image error against the sorted render, and the OIT weight sweep
+    visual_comparison       sorted, unsorted and OIT renders of every scene
     summary.md              the same numbers as tables (written next to the CSVs)
 
 Statistics: every point is the median of the raw repetitions; bands and
@@ -37,7 +39,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 
-from ladders import LADDERS, STAGES, label, step, style
+from ladders import LADDERS, STAGES, TRANSPARENCY, label, step, style
 
 STYLE = Path(__file__).with_name("publication.mplstyle")
 WIDE = (7.0, 3.0)
@@ -67,6 +69,14 @@ def ordered(ladder: str, variants) -> list[str]:
     keys = [s.key for s in LADDERS.get(ladder, [])]
     present = list(dict.fromkeys(variants))
     return [k for k in keys if k in present] + [v for v in present if v not in keys]
+
+
+def pipeline_ladder_data(df: pd.DataFrame) -> pd.DataFrame:
+    """The pipeline ladder's steps on the galaxy scene (the OIT variants and smoke runs have own figures)."""
+    keys = [s.key for s in LADDERS["pipeline"]]
+    if "distribution" in df and "galaxy" in set(df.distribution):
+        df = df[df.distribution == "galaxy"]
+    return df[df.variant.isin(keys)]
 
 
 def nearest(values, target):
@@ -416,26 +426,96 @@ def visual_comparison(run: Path, df: pd.DataFrame | None, out, formats):
     scenes = sorted({p.stem.rsplit("_", 1)[0] for p in img_dir.glob("*_sorted.png")})
     if not scenes:
         return
-    fig, axes = plt.subplots(len(scenes), 2, figsize=(7.0, 2.05 * len(scenes)))
+    kinds = [("sorted", "sorted back to front"), ("unsorted", "unsorted"), ("oit", "weighted blended OIT")]
+    kinds = [k for k in kinds if (img_dir / f"{scenes[0]}_{k[0]}.png").exists()]
+    fig, axes = plt.subplots(len(scenes), len(kinds), figsize=(7.0, 1.55 * len(scenes) * 3 / len(kinds) + 0.2))
     axes = np.atleast_2d(axes)
     for r, scene in enumerate(scenes):
-        diff = ""
-        if df is not None:
-            q = df[(df.distribution == scene) & (df.variant == "unsorted")]
-            q = q.set_index("metric").value
-            if "mean_abs_diff" in q:
-                diff = f"   (mean |Δ| = {q['mean_abs_diff']:.2f}/255, {100 * q['changed_pixel_fraction']:.1f}% pixels changed)"
-        for c, kind in enumerate(["sorted", "unsorted"]):
+        for c, (kind, title) in enumerate(kinds):
+            diff = ""
+            if df is not None and kind != "sorted":
+                q = df[(df.distribution == scene) & (df.variant == kind) & (df.param == "-")]
+                q = q.set_index("metric").value
+                if "mean_abs_diff" in q:
+                    diff = f"  (|Δ| {q['mean_abs_diff']:.2f})"
             ax = axes[r, c]
             ax.imshow(plt.imread(img_dir / f"{scene}_{kind}.png"))
             ax.set_xticks([])
             ax.set_yticks([])
             for sp in ax.spines.values():
                 sp.set_visible(False)
-            ax.set_title(f"{scene}: {'back-to-front sorted' if kind == 'sorted' else 'unsorted'}"
-                         + (diff if c == 1 else ""), loc="left", fontsize=7)
+            ax.set_title(f"{scene}: {title}{diff}", loc="left", fontsize=6.5)
     fig.tight_layout()
+    note(fig, "|Δ|: mean absolute pixel difference from the sorted render, out of 255.")
     save(fig, out, "visual_comparison", [f for f in formats if f != "pdf"] or ["png"])
+
+
+def oit_cost(df, out, formats):
+    """Frame and draw time of sorted, unsorted and OIT drawing vs n, per scene."""
+    keys = [k for k, *_ in TRANSPARENCY if k in set(df.variant)]
+    d = df[df.variant.isin(keys) & df.metric.isin(["frame_ms", "draw_ms"])]
+    scenes = [x for x in ["galaxy", "smoke"] if x in set(d.distribution)]
+    if not scenes:
+        return
+    s = stats(d, ["distribution", "variant", "metric", "n"])
+    fig, axes = plt.subplots(2, len(scenes), figsize=(7.0, 5.0), sharex=True, squeeze=False)
+    for c, scene in enumerate(scenes):
+        for r, (metric, ylabel) in enumerate([("frame_ms", "Frame time (ms)"), ("draw_ms", "Draw time (ms)")]):
+            ax = axes[r, c]
+            for key, lab, color, ls in TRANSPARENCY:
+                q = s[(s.distribution == scene) & (s.variant == key) & (s.metric == metric)].sort_values("n")
+                if q.empty:
+                    continue
+                ax.plot(q.n, q["median"], color=color, linestyle=ls, marker="o", markersize=2.5, label=lab)
+            pow2_axis(ax, s.n)
+            log_time_axis(ax, ylabel + ", log scale")
+            if r == 0:
+                ax.set_title(f"{scene} scene", loc="left")
+            else:
+                ax.set_xlabel("Particles")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3)
+    fig.tight_layout()
+    note(fig, "Frame: wall time with the GPU synchronized. Draw: GL timer query, including the OIT clears and "
+              "resolve pass. Shuffled: the same particles drawn through a fixed random permutation.")
+    save(fig, out, "oit_cost", formats)
+
+
+def oit_quality(df, out, formats):
+    """Image error vs the sorted render per scene, and the OIT weight sweep."""
+    d = df[df.metric == "mean_abs_diff"]
+    if "oit" not in set(d.variant):
+        return
+    fixed = d[d.param == "-"]
+    sweep = d[(d.variant == "oit") & (d.param == "weight_ratio")].copy()
+    scenes = list(dict.fromkeys(fixed.distribution))
+    kinds = [("unsorted", "Unsorted", "#eb6834"), ("oit", "OIT (fp16)", "#1baf7a"),
+             ("oit_fp32", "OIT (fp32)", "#8a63d2"), ("sorted16", "Sorted, 16-bit keys", "#2a78d6")]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=WIDE, gridspec_kw={"width_ratios": [1.5, 1]})
+    x = np.arange(len(scenes))
+    w = 0.8 / len(kinds)
+    for i, (key, lab, color) in enumerate(kinds):
+        vals = [fixed[(fixed.distribution == sc) & (fixed.variant == key)].value.mean() for sc in scenes]
+        a1.bar(x + (i - (len(kinds) - 1) / 2) * w, vals, width=w, color=color, label=lab)
+    a1.set_xticks(x)
+    a1.set_xticklabels(scenes)
+    a1.set_ylabel("Mean |Δ| from sorted (/255)")
+    a1.set_title("Image error against the sorted render", loc="left")
+    a1.grid(axis="y")
+    a1.legend(fontsize=6.3)
+    sweep["ratio"] = sweep.param_value.astype(float)
+    for sc in scenes:
+        q = sweep[sweep.distribution == sc].sort_values("ratio")
+        a2.plot(q.ratio, q.value, marker="o", markersize=3, label=sc)
+    a2.set_xscale("log")
+    a2.set_xlabel("OIT front-to-back weight ratio")
+    a2.set_ylabel("Mean |Δ| from sorted (/255)")
+    a2.set_title("OIT weight sweep", loc="left")
+    a2.grid(axis="y")
+    a2.legend(fontsize=6.3)
+    fig.tight_layout()
+    note(fig, "1M particles, 1280x720. 16-bit key bars are near zero (under 0.004). Ratio 1 is a plain average of the overlapping colours.")
+    save(fig, out, "oit_quality", formats)
 
 
 def compress_images(run: Path):
@@ -515,7 +595,7 @@ def summary(run: Path, data, meta) -> str:
             n = nearest(df.n, t)
             lines += [f"### n = {size_label(n)}", "", ladder_table(df, ladder, n, dist=dist, throughput=tp), ""]
     if "pipeline" in data:
-        df = data["pipeline"]
+        df = pipeline_ladder_data(data["pipeline"])
         lines += ["## Full frame (galaxy scene)", ""]
         med = stats(df, ["variant", "n", "metric"]).pivot_table(index=["variant", "n"], columns="metric",
                                                                 values="median")
@@ -535,16 +615,51 @@ def summary(run: Path, data, meta) -> str:
                              f"{r.get('sort_ms', 0):.3f} | {r.get('transfer_ms', 0):.3f} | {r.get('draw_ms', 0):.3f} | "
                              f"{r['frame_ms']:.3f} | {before} |")
             lines.append("")
+    if "pipeline" in data:
+        df = data["pipeline"]
+        keys = [k for k, *_ in TRANSPARENCY if k in set(df.variant)]
+        med = stats(df[df.variant.isin(keys)], ["distribution", "variant", "n", "metric"]).pivot_table(
+            index=["distribution", "variant", "n"], columns="metric", values="median")
+        names = {k: lab for k, lab, *_ in TRANSPARENCY}
+        lines += ["## Sorting vs OIT", ""]
+        for scene in [x for x in ["galaxy", "smoke"] if x in set(df.distribution)]:
+            for t in LADDER_SIZES["pipeline"]:
+                n = nearest(df.n, t)
+                lines += [f"### {scene}, n = {size_label(n)}", "",
+                          "| Drawing | sort | draw | frame (ms) | vs sorted (custom radix) |", "|---|---:|---:|---:|---:|"]
+                ref = med.loc[(scene, "gpu_interop_fused_16bit", n), "frame_ms"] \
+                    if (scene, "gpu_interop_fused_16bit", n) in med.index else np.nan
+                for k in keys:
+                    if (scene, k, n) not in med.index:
+                        continue
+                    r = med.loc[(scene, k, n)]
+                    lines.append(f"| {names[k]} | {r.get('sort_ms', 0):.3f} | {r.get('draw_ms', 0):.3f} | "
+                                 f"{r['frame_ms']:.3f} | {ref / r['frame_ms']:.2f}× |")
+                lines.append("")
     if "visual" in data:
         df = data["visual"]
         lines += ["## Image differences", "",
-                  "| Scene | sorted vs unsorted: mean abs diff (/255) | changed pixels | 32-bit vs 16-bit keys: mean abs diff |",
-                  "|---|---:|---:|---:|"]
-        for scene in df.distribution.unique():
-            q = df[df.distribution == scene].set_index(["variant", "metric"]).value
-            lines.append(f"| {scene} | {q[('unsorted', 'mean_abs_diff')]:.3f} | "
-                         f"{100 * q[('unsorted', 'changed_pixel_fraction')]:.1f}% | "
-                         f"{q[('sorted16', 'mean_abs_diff')]:.4f} |")
+                  "Mean absolute difference from the sorted render (/255), and the share of pixels that "
+                  "change by more than 8/255.", "",
+                  "| Scene | unsorted | changed | OIT | changed | OIT fp32 | 16-bit keys |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        fixed = df[df.param == "-"]
+        for scene in fixed.distribution.unique():
+            q = fixed[fixed.distribution == scene].set_index(["variant", "metric"]).value
+            get = lambda v, m: q.get((v, m), np.nan)  # noqa: E731
+            lines.append(f"| {scene} | {get('unsorted', 'mean_abs_diff'):.3f} | "
+                         f"{100 * get('unsorted', 'changed_pixel_fraction'):.1f}% | "
+                         f"{get('oit', 'mean_abs_diff'):.3f} | {100 * get('oit', 'changed_pixel_fraction'):.1f}% | "
+                         f"{get('oit_fp32', 'mean_abs_diff'):.3f} | {get('sorted16', 'mean_abs_diff'):.4f} |")
+        sweep = df[(df.param == "weight_ratio") & (df.metric == "mean_abs_diff")]
+        if not sweep.empty:
+            ratios = sorted(set(sweep.param_value), key=float)
+            lines += ["", "OIT weight sweep, mean absolute difference from sorted (/255):", "",
+                      "| Scene | " + " | ".join(f"ratio {r}" for r in ratios) + " |",
+                      "|---|" + "---:|" * len(ratios)]
+            for scene in sweep.distribution.unique():
+                q = sweep[sweep.distribution == scene].set_index("param_value").value
+                lines.append(f"| {scene} | " + " | ".join(f"{q[r]:.3f}" for r in ratios) + " |")
         lines.append("")
     return "\n".join(lines)
 
@@ -596,7 +711,8 @@ def main():
         if "sim_attractors" in data:
             sim_attractors(data["sim_attractors"], out, f)
         if "pipeline" in data:
-            df = data["pipeline"]
+            oit_cost(data["pipeline"], out, f)
+            df = pipeline_ladder_data(data["pipeline"])
             runtime_figure(df, "pipeline", out, f, "Full frame: simulate, sort, draw (galaxy scene)",
                            metric="frame_ms", footnote="Wall time per frame with the GPU synchronized. "
                                                        "CPU mode measured up to 1M particles.",
@@ -604,6 +720,8 @@ def main():
             ladder_figure(df, "pipeline", out, f, "Full frame: each pipeline step, before and after",
                           metric="frame_ms", name="pipeline_ladder")
             pipeline_breakdown(df, out, f)
+        if "visual" in data:
+            oit_quality(data["visual"], out, f)
         visual_comparison(run, data.get("visual"), out, f)
 
     (run / "summary.md").write_text(summary(run, data, meta), encoding="utf-8")
