@@ -46,12 +46,12 @@ void sortPairsCpu(uint32_t* keys, uint32_t* vals, size_t n);
 class Sorter {
 public:
     // Sorts d_keys/d_vals in place by bits [beginBit, endBit) of the key.
+    // The bitonic sorts ignore the bit range and compare whole keys, which gives
+    // the same order whenever the keys fit in the range (16-bit depth keys do).
     // radixBits (1, 2, 4 or 8) is the digit width of RadixBlockCoarse;
     // the other radix variants always use 4. CpuStdSort is not accepted here.
     void sort(SortAlgo algo, uint32_t* d_keys, uint32_t* d_vals, size_t n, int beginBit = 0, int endBit = 32,
               int radixBits = 4, cudaStream_t stream = 0);
-
-    Scanner& scanner() { return scanner_; }
 
 private:
     void bitonic(bool shared, uint32_t* keys, uint32_t* vals, size_t n, cudaStream_t s);

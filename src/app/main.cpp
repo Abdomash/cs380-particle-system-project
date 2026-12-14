@@ -1,18 +1,22 @@
 // Interactive viewer.
 //
 //   particles [--scene fountain|galaxy|smoke|swarm] [--n 1000000]
-//             [--mode cpu|gpu_roundtrip|gpu_interop] [--sort <algo>|none]
+//             [--mode cpu|gpu_roundtrip|gpu_interop] [--sort <algo>|none] [--oit]
 //             [--key-bits 32|16] [--no-fused] [--attractors K]
 //             [--frames N] [--screenshot out.png] [--hidden]
 //   particles --selftest [--hidden]
 //
-// Mouse: left-drag orbits, wheel zooms. Space pauses, R restarts, H hides the UI.
+// Mouse: left-drag orbits, right-drag pans, wheel zooms. Press F1 in the
+// viewer for the keyboard shortcuts.
 #include <imgui.h>
 
-#include <cstdio>
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <string>
 
 #include "app/pipeline.h"
@@ -51,6 +55,7 @@ Options parseArgs(int argc, char** argv) {
             if (!parseScene(next(), &o.scene)) usage("unknown scene");
         } else if (a == "--n") {
             o.n = std::atoi(next());
+            if (o.n < 1) usage("--n must be a positive particle count");
         } else if (a == "--mode") {
             std::string m = next();
             if (m == "cpu") o.cfg.mode = PipelineMode::Cpu;
@@ -59,8 +64,10 @@ Options parseArgs(int argc, char** argv) {
             else usage("unknown mode");
         } else if (a == "--sort") {
             const char* s = next();
-            if (std::strcmp(s, "none") == 0) o.cfg.sortEnabled = false;
+            if (std::strcmp(s, "none") == 0) o.cfg.transparency = Transparency::Unsorted;
             else if (!parseSortAlgo(s, &o.cfg.sortAlgo)) usage("unknown sort algorithm");
+        } else if (a == "--oit") {
+            o.cfg.transparency = Transparency::Oit;
         } else if (a == "--key-bits") {
             o.cfg.keyBits = std::atoi(next());
             if (o.cfg.keyBits != 16 && o.cfg.keyBits != 32) usage("--key-bits must be 16 or 32");
@@ -83,18 +90,63 @@ Options parseArgs(int argc, char** argv) {
     return o;
 }
 
+// Exits with a readable message when there is no usable NVIDIA GPU.
+void checkGpu() {
+    int count = 0;
+    cudaError_t err = cudaGetDeviceCount(&count);
+    char msg[512];
+    if (err == cudaErrorInsufficientDriver) {
+        fatalError("The NVIDIA driver is too old for this build. Install the latest driver from nvidia.com.");
+    } else if (err != cudaSuccess || count == 0) {
+        std::snprintf(msg, sizeof msg,
+                      "No CUDA-capable NVIDIA GPU was found (%s).\n\n"
+                      "This program needs an NVIDIA GPU, GeForce RTX 20 series or newer.",
+                      err != cudaSuccess ? cudaGetErrorString(err) : "no devices");
+        fatalError(msg);
+    }
+    cudaDeviceProp prop{};
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+    if (prop.major * 10 + prop.minor < 75) {
+        std::snprintf(msg, sizeof msg,
+                      "%s (compute capability %d.%d) is too old. This program needs an NVIDIA GPU with "
+                      "compute capability 7.5 or newer (GeForce RTX 20 series or newer).",
+                      prop.name, prop.major, prop.minor);
+        fatalError(msg);
+    }
+}
+
 struct Viewer {
     Camera cam;
-    bool dragging = false;
     double lastX = 0, lastY = 0;
-    bool paused = false, showUi = true, restart = false;
+    bool orbiting = false, panning = false;
+    bool paused = false, showUi = true;
 };
 
-void applySceneCamera(Camera& cam, const Scene& s) {
-    cam.target = glm::vec3(s.cameraTarget.x, s.cameraTarget.y, s.cameraTarget.z);
-    cam.distance = s.cameraDistance;
-    cam.yaw = s.cameraYaw;
-    cam.pitch = s.cameraPitch;
+// Left-drag orbits, right-drag pans, the wheel zooms within limits.
+void handleMouse(GLFWwindow* window, Viewer& v, float sceneDistance) {
+    double mx, my;
+    glfwGetCursorPos(window, &mx, &my);
+    const bool uiHasMouse = ImGui::GetIO().WantCaptureMouse;
+    const bool left = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    const bool right = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
+    if (left && !v.orbiting && !uiHasMouse) v.orbiting = true;
+    if (right && !v.panning && !uiHasMouse) v.panning = true;
+    if (!left) v.orbiting = false;
+    if (!right) v.panning = false;
+    const float dx = (float)(mx - v.lastX), dy = (float)(my - v.lastY);
+    if (v.orbiting) {
+        v.cam.yaw -= dx * 0.005f;
+        v.cam.pitch = glm::clamp(v.cam.pitch + dy * 0.005f, -1.5f, 1.5f);
+    }
+    if (v.panning) {
+        int h = 1;
+        glfwGetWindowSize(window, nullptr, &h);
+        const float perPixel = 2.f * std::tan(v.cam.fovY * 0.5f) / (float)std::max(h, 1);
+        v.cam.pan(-dx * perPixel, dy * perPixel);
+    }
+    v.lastX = mx;
+    v.lastY = my;
+    v.cam.distance = glm::clamp(v.cam.distance, 0.2f * sceneDistance, 5.f * sceneDistance);
 }
 
 // Resizes the window to ~75% of the primary monitor (16:9) and centers it.
@@ -112,24 +164,54 @@ void fitWindowToMonitor(GLFWwindow* window) {
     glfwSetWindowPos(window, (mode->width - w) / 2, (mode->height - h) / 2);
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-    Options o = parseArgs(argc, argv);
-    const int width = 1280, height = 720;
-    GLFWwindow* window = createGlWindow(width, height, "CS380 particles", !o.hidden);
-
-    if (o.selftest) {
-        int rc = runSelfTest(window);
-        destroyGlWindow(window);
-        return rc;
+void toggleFullscreen(GLFWwindow* window) {
+    static int savedX = 100, savedY = 100, savedW = 1280, savedH = 720;
+    if (glfwGetWindowMonitor(window)) {
+        glfwSetWindowMonitor(window, nullptr, savedX, savedY, savedW, savedH, 0);
+        return;
     }
+    GLFWmonitor* mon = glfwGetPrimaryMonitor();
+    const GLFWvidmode* mode = mon ? glfwGetVideoMode(mon) : nullptr;
+    if (!mode) return;
+    glfwGetWindowPos(window, &savedX, &savedY);
+    glfwGetWindowSize(window, &savedW, &savedH);
+    glfwSetWindowMonitor(window, mon, 0, 0, mode->width, mode->height, mode->refreshRate);
+}
 
+void updateTitle(GLFWwindow* window, const Pipeline& pipe) {
+    std::string name = pipe.scene().name;
+    name[0] = (char)std::toupper((unsigned char)name[0]);
+    char title[128];
+    std::snprintf(title, sizeof title, "CS380 particles  \xC2\xB7  %s  \xC2\xB7  %d particles", name.c_str(),
+                  pipe.size());
+    glfwSetWindowTitle(window, title);
+}
+
+// Saves the window as shown, panels included, to screenshots/<time>.png.
+void saveWindowScreenshot(int width, int height) {
+    std::vector<uint8_t> px((size_t)width * height * 4);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glReadBuffer(GL_BACK);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;  // the window is opaque
+
+    std::error_code ec;
+    std::filesystem::create_directories("screenshots", ec);
+    char stamp[32];
+    std::time_t t = std::time(nullptr);
+    std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&t));
+    const std::string path = std::string("screenshots/particles-") + stamp + ".png";
+    const bool ok = writePng(path, px, width, height, true);
+    ui::toast(ok ? ("Saved " + path).c_str() : "Could not save the screenshot");
+}
+
+int runViewer(GLFWwindow* window, Options& o) {
     // Interactive runs open at a size that suits the monitor; scripted runs keep 1280x720.
     if (!o.hidden && o.frames < 0) fitWindowToMonitor(window);
 
     Renderer renderer;
-    renderer.init(width, height);
+    renderer.init(1280, 720);
     Viewer v;
     glfwSetWindowUserPointer(window, &v);
     glfwSetScrollCallback(window, [](GLFWwindow* w, double, double dy) {
@@ -141,15 +223,27 @@ int main(int argc, char** argv) {
     ui::init(window);
 
     Pipeline pipe(renderer);
-    pipe.reset(o.scene, o.n, o.cfg, o.attractors);
-    applySceneCamera(v.cam, pipe.scene());
-    ui::FrameStats sm;
+    PipelineConfig cfg = o.cfg;
+    pipe.reset(o.scene, o.n, cfg, o.attractors);
+    v.cam = sceneCamera(pipe.scene());
+    updateTitle(window, pipe);
+    ui::FrameStats stats;
+    ui::Requests req;
     float alphaScale = 1.f, sizeScale = 1.f;
     double last = glfwGetTime();
-    bool prevSpace = false, prevR = false, prevH = false;
+    // The simulation advances in fixed steps of SimParams::dt, at most one per
+    // frame: real time at 60 fps or more, slow motion below that (the CPU mode).
+    // Frames in between still re-sort for the current camera.
+    const double stepSeconds = pipe.scene().params.dt;
+    double simClock = 0;
 
     for (int frame = 0; !glfwWindowShouldClose(window); ++frame) {
         glfwPollEvents();
+        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {  // minimized: sleep until something happens
+            glfwWaitEvents();
+            last = glfwGetTime();
+            continue;
+        }
         int fbw, fbh;
         glfwGetFramebufferSize(window, &fbw, &fbh);
         if (fbw > 0 && fbh > 0) {
@@ -157,50 +251,29 @@ int main(int argc, char** argv) {
             v.cam.aspect = (float)fbw / fbh;
         }
 
-        // Input.
-        bool space = glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS;
-        bool r = glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS;
-        bool h = glfwGetKey(window, GLFW_KEY_H) == GLFW_PRESS;
-        if (!ImGui::GetIO().WantCaptureKeyboard) {
-            if (space && !prevSpace) {
-                v.paused = !v.paused;
-                ui::toast(v.paused ? "Paused" : "Resumed");
-            }
-            if (r && !prevR) {
-                v.restart = true;
-                ui::toast("Restarted");
-            }
-            if (h && !prevH) {
-                v.showUi = !v.showUi;
-                ui::toast(v.showUi ? "Panels shown" : "Panels hidden  \xC2\xB7  press H to show them");
-            }
+        // Apply what the UI asked for last frame.
+        if (req.restart) {
+            pipe.reset(o.scene, o.n, cfg, o.attractors);
+            updateTitle(window, pipe);
+        } else {
+            pipe.setConfig(cfg);
         }
-        prevSpace = space;
-        prevR = r;
-        prevH = h;
-        double mx, my;
-        glfwGetCursorPos(window, &mx, &my);
-        bool down = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
-        if (down && !v.dragging && !ImGui::GetIO().WantCaptureMouse) v.dragging = true;
-        if (!down) v.dragging = false;
-        if (v.dragging) {
-            v.cam.yaw -= (float)(mx - v.lastX) * 0.005f;
-            v.cam.pitch = glm::clamp(v.cam.pitch + (float)(my - v.lastY) * 0.005f, -1.5f, 1.5f);
+        if (req.resetCamera) {
+            float aspect = v.cam.aspect;
+            v.cam = sceneCamera(pipe.scene(), aspect);
         }
-        v.lastX = mx;
-        v.lastY = my;
+        if (req.fullscreen) toggleFullscreen(window);
+        req = {};
+        handleMouse(window, v, pipe.scene().cameraDistance);
 
-        if (v.restart) {
-            pipe.reset(o.scene, o.n, pipe.config(), o.attractors);
-            applySceneCamera(v.cam, pipe.scene());
-            v.restart = false;
-        }
-
-        if (!v.paused) pipe.update(v.cam);
+        const double now = glfwGetTime();
+        simClock = v.paused ? 0 : std::min(simClock + (now - last), 4 * stepSeconds);
+        // Scripted runs (--frames) step every frame so they are reproducible.
+        const bool step = o.frames > 0 ? !v.paused : simClock >= stepSeconds;
+        if (step) simClock -= stepSeconds;
+        pipe.update(v.cam, step);
         pipe.draw(v.cam, alphaScale, sizeScale);
-        const StageTimes& st = pipe.times();
-        double now = glfwGetTime();
-        sm.add(st, (now - last) * 1000.0);
+        stats.add(pipe.times(), (now - last) * 1000.0, step);
         last = now;
 
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -218,12 +291,23 @@ int main(int argc, char** argv) {
             break;
         }
 
-        ui::Model m{pipe, o.scene, o.n, v.restart, v.paused, alphaScale, sizeScale, sm, v.showUi};
+        ui::Model m{pipe, cfg, o.scene, o.n, v.paused, v.showUi, alphaScale, sizeScale, stats, req};
         ui::drawFrame(m);
+        if (req.screenshot) saveWindowScreenshot(fbw, fbh);
         glfwSwapBuffers(window);
     }
 
     ui::shutdown();
-    destroyGlWindow(window);
     return 0;
+}  // the pipeline unregisters its interop buffers here, while the GL context still exists
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Options o = parseArgs(argc, argv);
+    checkGpu();
+    GLFWwindow* window = createGlWindow(1280, 720, "CS380 particles", !o.hidden);
+    int rc = o.selftest ? runSelfTest(window) : runViewer(window, o);
+    destroyGlWindow(window);
+    return rc;
 }

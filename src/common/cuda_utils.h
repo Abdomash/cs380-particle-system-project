@@ -60,7 +60,6 @@ public:
         CUDA_CHECK(cudaMemcpy(host, ptr_, n * sizeof(T), cudaMemcpyDeviceToHost));
     }
     T* get() const { return ptr_; }
-    size_t capacity() const { return cap_; }
 
 private:
     T* ptr_ = nullptr;

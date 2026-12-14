@@ -2,6 +2,7 @@
 #pragma once
 #include <glm/glm.hpp>
 
+#include "sim/scenes.h"
 #include "sort/keys.h"
 
 struct Camera {
@@ -18,4 +19,9 @@ struct Camera {
     glm::mat4 projection() const;
     // Depth-key parameters; boundsRadius limits the 16-bit depth range.
     KeyParams keyParams(int bits, float boundsRadius) const;
+    // Moves the target in the view plane by (dx, dy), in units of the distance.
+    void pan(float dx, float dy);
 };
+
+// The scene's preset framing.
+Camera sceneCamera(const Scene& s, float aspect = 16.f / 9.f);

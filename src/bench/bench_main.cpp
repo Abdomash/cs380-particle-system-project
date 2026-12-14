@@ -12,8 +12,10 @@
 //   key_bits        32-bit vs 16-bit depth keys vs n
 //   sim             every simulation variant vs n (16 attractors)
 //   sim_attractors  simulation variants vs attractor count at 2^20 particles
-//   pipeline        full frame (sim, keys, sort, transfer, draw) per pipeline mode
-//   visual          sorted vs unsorted screenshots and image differences per scene
+//   pipeline        full frame (sim, keys, sort, transfer, draw) per pipeline mode,
+//                   including unsorted and OIT drawing (galaxy and smoke scenes)
+//   visual          sorted vs unsorted, 16-bit keys and OIT screenshots with image
+//                   differences per scene, plus an OIT weight sweep
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -131,16 +133,6 @@ void record(ResultWriter& w, const std::string& exp, const std::string& variant,
 }
 
 // ---------------------------------------------------------------- input data
-
-Camera sceneCamera(const Scene& s, float aspect = 16.f / 9.f) {
-    Camera c;
-    c.target = glm::vec3(s.cameraTarget.x, s.cameraTarget.y, s.cameraTarget.z);
-    c.distance = s.cameraDistance;
-    c.yaw = s.cameraYaw;
-    c.pitch = s.cameraPitch;
-    c.aspect = aspect;
-    return c;
-}
 
 // Particle positions of the galaxy scene after `frames` GPU steps.
 std::vector<float4> scenePositions(int n, int frames = 60) {
@@ -354,38 +346,55 @@ void benchSimAttractors(const Settings& s, ResultWriter& w) {
 struct PipelineVariant {
     const char* name;
     PipelineConfig cfg;
+    bool shuffled = false;  // draw through a fixed random permutation instead of buffer order
 };
 
 std::vector<PipelineVariant> pipelineVariants() {
-    auto make = [](PipelineMode m, bool sort, SortAlgo a, bool fused, int bits) {
+    auto make = [](PipelineMode m, Transparency t, SortAlgo a, bool fused, int bits, bool fp32 = false) {
         PipelineConfig c;
         c.mode = m;
-        c.sortEnabled = sort;
+        c.transparency = t;
         c.sortAlgo = a;
         c.fusedKeys = fused;
         c.keyBits = bits;
+        c.oit.fp32 = fp32;
         return c;
     };
     const SortAlgo best = SortAlgo::RadixBlockCoarse;
+    const auto sorted = Transparency::Sorted, unsorted = Transparency::Unsorted, oit = Transparency::Oit;
+    const auto interop = PipelineMode::GpuInterop;
     return {
-        {"cpu", make(PipelineMode::Cpu, true, best, false, 32)},
-        {"gpu_roundtrip", make(PipelineMode::GpuRoundTrip, true, best, false, 32)},
-        {"gpu_interop", make(PipelineMode::GpuInterop, true, best, false, 32)},
-        {"gpu_interop_fused", make(PipelineMode::GpuInterop, true, best, true, 32)},
-        {"gpu_interop_fused_16bit", make(PipelineMode::GpuInterop, true, best, true, 16)},
-        {"gpu_interop_cub_16bit", make(PipelineMode::GpuInterop, true, SortAlgo::Cub, true, 16)},
-        {"gpu_interop_nosort", make(PipelineMode::GpuInterop, false, best, true, 32)},
+        {"cpu", make(PipelineMode::Cpu, sorted, best, false, 32)},
+        {"gpu_roundtrip", make(PipelineMode::GpuRoundTrip, sorted, best, false, 32)},
+        {"gpu_interop", make(interop, sorted, best, false, 32)},
+        {"gpu_interop_fused", make(interop, sorted, best, true, 32)},
+        {"gpu_interop_fused_16bit", make(interop, sorted, best, true, 16)},
+        {"gpu_interop_cub_16bit", make(interop, sorted, SortAlgo::Cub, true, 16)},
+        {"gpu_interop_nosort", make(interop, unsorted, best, true, 32)},
+        {"gpu_interop_nosort_shuffled", make(interop, unsorted, best, true, 32), true},
+        {"gpu_interop_oit", make(interop, oit, best, true, 32)},
+        {"gpu_interop_oit_shuffled", make(interop, oit, best, true, 32), true},
+        {"gpu_interop_oit_fp32", make(interop, oit, best, true, 32, true)},
     };
+}
+
+std::vector<uint32_t> shuffledOrder(int n) {
+    std::vector<uint32_t> order(n);
+    std::iota(order.begin(), order.end(), 0u);
+    std::shuffle(order.begin(), order.end(), std::mt19937(1234));
+    return order;
 }
 
 void benchPipeline(const Settings& s, ResultWriter& w, Renderer& renderer) {
     std::fprintf(stderr, "[pipeline]\n");
     const int frames = s.reps, warm = 10;
+    for (SceneId scene : {SceneId::Galaxy, SceneId::Smoke})
     for (long long n : sizes(s, 16, 22)) {
         for (const PipelineVariant& pv : pipelineVariants()) {
             if (pv.cfg.mode == PipelineMode::Cpu && n > (1LL << 20)) continue;
             Pipeline pipe(renderer);
-            pipe.reset(SceneId::Galaxy, (int)n, pv.cfg);
+            pipe.reset(scene, (int)n, pv.cfg);
+            if (pv.shuffled) pipe.overrideOrder(shuffledOrder((int)n));
             Camera cam = sceneCamera(pipe.scene(), (float)renderer.width() / renderer.height());
             const int reps = pv.cfg.mode == PipelineMode::Cpu ? s.cpuReps : frames;
             std::vector<double> sim, keys, sort, transfer, draw, frame;
@@ -414,7 +423,7 @@ void benchPipeline(const Settings& s, ResultWriter& w, Renderer& renderer) {
                 draw.push_back(t.draw);
                 frame.push_back(frameMs);
             }
-            const char* d = "galaxy";
+            const char* d = sceneName(scene);
             for (auto& [metric, v] : std::vector<std::pair<const char*, std::vector<double>*>>{
                      {"sim_ms", &sim}, {"keys_ms", &keys}, {"sort_ms", &sort}, {"transfer_ms", &transfer},
                      {"draw_ms", &draw}})
@@ -451,15 +460,33 @@ void benchVisual(const Settings& s, ResultWriter& w, Renderer& renderer) {
         pipe.reset(id, n, cfg);
         Camera cam = sceneCamera(pipe.scene(), (float)renderer.width() / renderer.height());
         for (int f = 0; f < 240; ++f) pipe.update(cam);
+        auto render = [&](const PipelineConfig& c) {
+            pipe.setConfig(c);
+            pipe.draw(cam);
+            std::vector<uint8_t> img;
+            renderer.readPixels(img);
+            return img;
+        };
+        const std::string name = sceneName(id);
+        auto save = [&](const char* kind, const std::vector<uint8_t>& img) {
+            writePng(imgDir + "/" + name + "_" + kind + ".png", img, renderer.width(), renderer.height(), true);
+        };
+        auto compare = [&](const char* variant, const std::string& param, const std::string& value,
+                           const std::vector<uint8_t>& sorted, const std::vector<uint8_t>& img) {
+            double frac = 0, d = meanAbsDiff(sorted, img, &frac);
+            w.add("visual", variant, n, name, param, value, "mean_abs_diff", 0, d);
+            w.add("visual", variant, n, name, param, value, "changed_pixel_fraction", 0, frac);
+            return d;
+        };
 
-        std::vector<uint8_t> sorted, unsorted, sorted16;
-        pipe.draw(cam);
-        renderer.readPixels(sorted);
+        const std::vector<uint8_t> sorted = render(cfg);
+        save("sorted", sorted);
         PipelineConfig c = cfg;
-        c.sortEnabled = false;
-        pipe.setConfig(c);
-        pipe.draw(cam);
-        renderer.readPixels(unsorted);
+        c.transparency = Transparency::Unsorted;
+        const std::vector<uint8_t> unsorted = render(c);
+        save("unsorted", unsorted);
+        const double dUnsorted = compare("unsorted", "-", "-", sorted, unsorted);
+
         // Same particles sorted with 16-bit keys: is the quantization visible?
         c = cfg;
         c.keyBits = 16;
@@ -472,22 +499,27 @@ void benchVisual(const Settings& s, ResultWriter& w, Renderer& renderer) {
         sortPairsCpu(k16.data(), order.data(), n);
         pipe.overrideOrder(order);
         pipe.draw(cam);
+        std::vector<uint8_t> sorted16;
         renderer.readPixels(sorted16);
+        save("sorted16", sorted16);
+        const double d16 = compare("sorted16", "-", "-", sorted, sorted16);
 
-        const std::string name = sceneName(id);
-        writePng(imgDir + "/" + name + "_sorted.png", sorted, renderer.width(), renderer.height(), true);
-        writePng(imgDir + "/" + name + "_unsorted.png", unsorted, renderer.width(), renderer.height(), true);
-        writePng(imgDir + "/" + name + "_sorted16.png", sorted16, renderer.width(), renderer.height(), true);
-        double frac = 0;
-        double d = meanAbsDiff(sorted, unsorted, &frac);
-        w.add("visual", "unsorted", n, name, "-", "-", "mean_abs_diff", 0, d);
-        w.add("visual", "unsorted", n, name, "-", "-", "changed_pixel_fraction", 0, frac);
-        double d16 = meanAbsDiff(sorted, sorted16, &frac);
-        w.add("visual", "sorted16", n, name, "-", "-", "mean_abs_diff", 0, d16);
-        w.add("visual", "sorted16", n, name, "-", "-", "changed_pixel_fraction", 0, frac);
+        // Weighted blended OIT at the default weight, a weight sweep and fp32 accumulation.
+        c = cfg;
+        c.transparency = Transparency::Oit;
+        const std::vector<uint8_t> oit = render(c);
+        save("oit", oit);
+        const double dOit = compare("oit", "-", "-", sorted, oit);
+        for (float ratio : {1.f, 10.f, 100.f, 1000.f}) {
+            c.oit.weightRatio = ratio;
+            compare("oit", "weight_ratio", std::to_string((int)ratio), sorted, render(c));
+        }
+        c.oit = OitOptions{};
+        c.oit.fp32 = true;
+        compare("oit_fp32", "-", "-", sorted, render(c));
         w.flush();
-        std::fprintf(stderr, "  %-8s mean |sorted - unsorted| = %.3f, mean |32-bit - 16-bit| = %.3f\n", name.c_str(), d,
-                     d16);
+        std::fprintf(stderr, "  %-8s mean |sorted - x|: unsorted %.3f, 16-bit keys %.3f, OIT %.3f\n", name.c_str(),
+                     dUnsorted, d16, dOit);
     }
 }
 
@@ -532,7 +564,7 @@ Settings parseArgs(int argc, char** argv) {
     if (s.out.empty()) {
         std::string gpu = gpuName();
         for (char& c : gpu) c = std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '-';
-        s.out = std::string(PARTICLES_SOURCE_DIR) + "/results/" + timestampForPath() + "_" + gpu;
+        s.out = "results/" + timestampForPath() + "_" + gpu;  // relative to the working directory
     }
     return s;
 }
