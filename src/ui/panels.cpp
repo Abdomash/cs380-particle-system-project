@@ -66,6 +66,20 @@ struct Panel {
 
 Panel gControls{"##controls", "PARTICLE SYSTEM", 460.f};
 Panel gPerf{"##perf", "PERFORMANCE", kPanelsWidth - 460.f};
+bool gShowHelp = false;
+
+const char* const kSceneNames[] = {"Fountain", "Galaxy", "Smoke", "Swarm"};
+const char* const kAlgoNames[] = {"CPU std::sort (download)", "Bitonic (global)",   "Bitonic (shared)",
+                                  "Radix split",              "Radix block (smem)", "Radix block (warp)",
+                                  "Radix block (coarse)",     "CUB radix sort"};
+
+// CPU mode simulates and sorts on one core; cap the count so the UI stays responsive.
+void capForCpu(Model& m) {
+    if (m.cfg.mode != PipelineMode::Cpu || m.n <= kMaxCpuParticles) return;
+    m.n = kMaxCpuParticles;
+    m.requests.restart = true;
+    toast("CPU mode is limited to 1,048,576 particles");
+}
 
 // ---------------------------------------------------------------- controls panel
 
@@ -73,57 +87,70 @@ void drawScene(Model& m) {
     sectionHeader("Scene");
     if (!beginProps("scene")) return;
 
-    prop("Preset");
-    const char* scenes[] = {"Fountain", "Galaxy", "Smoke", "Swarm"};
+    prop("Preset", "Keys 1-4");
     int scene = (int)m.scene;
-    if (segmented("scene", &scene, scenes, 4)) {
-        m.scene = (SceneId)scene;
-        m.restart = true;
-    }
+    if (segmented("scene", &scene, kSceneNames, 4)) setScene(m, (SceneId)scene);
 
-    prop("Particles", "Number of simulated particles (powers of two). Changing it restarts the scene.");
-    int log2n = (int)std::log2(m.n);
-    std::string format = withThousands(1 << log2n) + "  \xC2\xB7  2^" + std::to_string(log2n);
-    if (ImGui::SliderInt("##count", &log2n, 12, 24, format.c_str(), ImGuiSliderFlags_AlwaysClamp)) {
-        m.n = 1 << log2n;
-        m.restart = true;
+    prop("Particles", "Number of simulated particles. Changing it restarts the simulation.");
+    const char* counts[] = {"64K", "256K", "1M", "4M", "16M"};
+    int log2n = (int)std::lround(std::log2((double)m.n));
+    int preset = (1 << log2n) == m.n && log2n >= 16 && log2n <= 24 && log2n % 2 == 0 ? (log2n - 16) / 2 : -1;
+    if (segmented("count", &preset, counts, 5)) {
+        m.n = 1 << (16 + 2 * preset);
+        m.requests.restart = true;
+        capForCpu(m);
     }
+    ImGui::SetItemTooltip("%s particles", withThousands(m.n).c_str());
 
-    prop("Playback");
+    prop("Playback", "Space pauses, R restarts. The depth sort keeps following the camera while paused.");
     float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     if (ImGui::Button(m.paused ? "Resume" : "Pause", ImVec2(half, 0))) m.paused = !m.paused;
     ImGui::SameLine();
-    if (ImGui::Button("Restart", ImVec2(half, 0))) m.restart = true;
+    if (ImGui::Button("Restart", ImVec2(half, 0))) m.requests.restart = true;
     ImGui::EndTable();
 }
 
 void drawPipeline(Model& m) {
     sectionHeader("Pipeline");
     if (!beginProps("pipeline")) return;
-    PipelineConfig cfg = m.pipe.config();
+    PipelineConfig& cfg = m.cfg;
 
     prop("Mode", "CPU: simulate, sort and upload on the host.\n"
                  "Round trip: CUDA computes, then copies to the host and OpenGL uploads.\n"
                  "Interop: CUDA writes the OpenGL buffers directly.");
     const char* modes[] = {"CPU", "Round trip", "Interop"};
     int mode = (int)cfg.mode;
-    segmented("mode", &mode, modes, 3);
-    cfg.mode = (PipelineMode)mode;
+    if (segmented("mode", &mode, modes, 3)) {
+        cfg.mode = (PipelineMode)mode;
+        capForCpu(m);
+    }
 
-    prop("Depth sort", "Sort back to front so alpha blending composites correctly.\n"
-                       "Turn it off to see the artifacts it fixes.");
-    toggle("##sort", &cfg.sortEnabled);
+    prop("Blending", "How overlapping sprites are composited (key S cycles):\n"
+                     "Sorted: sort back to front every frame, then alpha blend. Correct.\n"
+                     "Unsorted: alpha blend in memory order. Shows the artifacts sorting fixes.\n"
+                     "OIT: weighted blended order-independent transparency. No sort, approximate.");
+    const char* blends[] = {"Sorted", "Unsorted", "OIT"};
+    int blend = (int)cfg.transparency;
+    if (segmented("blend", &blend, blends, 3)) cfg.transparency = (Transparency)blend;
 
-    if (cfg.mode != PipelineMode::Cpu) {
-        ImGui::BeginDisabled(!cfg.sortEnabled);
-        prop("Algorithm");
-        const char* algos[] = {"CPU std::sort (download)", "Bitonic (global)",   "Bitonic (shared)",
-                               "Radix split",              "Radix block (smem)", "Radix block (warp)",
-                               "Radix block (coarse)",     "CUB radix sort"};
+    if (cfg.mode != PipelineMode::Cpu && cfg.sorting()) {
+        prop("Sort");
         int algo = (int)cfg.sortAlgo;
-        ImGui::Combo("##algo", &algo, algos, 8);
+        ImGui::Combo("##algo", &algo, kAlgoNames, IM_ARRAYSIZE(kAlgoNames));
         cfg.sortAlgo = (SortAlgo)algo;
+    }
+    ImGui::EndTable();
 
+    const bool sortKnobs = cfg.mode != PipelineMode::Cpu && cfg.sorting();
+    const bool oitKnobs = cfg.transparency == Transparency::Oit;
+    if (!sortKnobs && !oitKnobs) return;
+    ImGui::Dummy(ImVec2(0, 2 * scale()));
+    ImGui::PushStyleColor(ImGuiCol_Text, kMuted);
+    const bool open =
+        ImGui::TreeNodeEx("Advanced", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen);
+    ImGui::PopStyleColor();
+    if (!open || !beginProps("advanced")) return;
+    if (sortKnobs) {
         if (cfg.sortAlgo == SortAlgo::RadixBlockCoarse) {
             prop("Digit bits", "Bits per radix pass for the coarse block sort.");
             const char* bits[] = {"1", "2", "4", "8"};
@@ -131,18 +158,21 @@ void drawPipeline(Model& m) {
             segmented("bits", &bitsLog2, bits, 4);
             cfg.radixBits = 1 << bitsLog2;
         }
-
         prop("Fused keys", "Compute depth keys inside the simulation kernel.");
         toggle("##fused", &cfg.fusedKeys);
-
         prop("16-bit keys", "Half-width depth keys: half the radix passes, coarser ordering.");
         bool keys16 = cfg.keyBits == 16;
         toggle("##k16", &keys16);
         cfg.keyBits = keys16 ? 16 : 32;
-        ImGui::EndDisabled();
+    }
+    if (oitKnobs) {
+        prop("OIT weight", "How much more a sprite at the front of the scene counts than one at the back.\n"
+                           "1 is a plain average of the overlapping colours.");
+        ImGui::SliderFloat("##oitw", &cfg.oit.weightRatio, 1.f, 1000.f, "%.0f x", ImGuiSliderFlags_Logarithmic);
+        prop("32-bit OIT", "Accumulate in 32-bit floats instead of 16-bit.");
+        toggle("##oit32", &cfg.oit.fp32);
     }
     ImGui::EndTable();
-    m.pipe.setConfig(cfg);
 }
 
 void drawRendering(Model& m) {
@@ -155,14 +185,17 @@ void drawRendering(Model& m) {
     ImGui::EndTable();
 }
 
+// The shortcut list shown by the help window. handleShortcuts() in ui.cpp implements them.
 void drawShortcuts() {
     struct Shortcut {
         const char* keys[2];
         const char* action;
     };
     const Shortcut shortcuts[] = {
-        {{"Drag"}, "Orbit"}, {{"Wheel"}, "Zoom"},       {{"Space"}, "Pause"},
-        {{"R"}, "Restart"},  {{"H"}, "Hide panels"},    {{"Ctrl", "+/-"}, "UI size"},
+        {{"Drag"}, "Orbit"},          {{"Right drag"}, "Pan"},     {{"Wheel"}, "Zoom"},
+        {{"1", "4"}, "Scene"},        {{"S"}, "Blending mode"},    {{"C"}, "Reset camera"},
+        {{"Space"}, "Pause"},         {{"R"}, "Restart"},          {{"H"}, "Hide panels"},
+        {{"F11"}, "Fullscreen"},      {{"F12"}, "Screenshot"},     {{"Ctrl", "+/-"}, "UI size"},
     };
     float s = scale(), keyGap = 4 * s;
 
@@ -175,9 +208,7 @@ void drawShortcuts() {
     }
     descX += 12 * s;
 
-    sectionHeader("Shortcuts");
-    int columns = ImGui::GetContentRegionAvail().x >= 330 * s ? 2 : 1;
-    if (!ImGui::BeginTable("shortcuts", columns, ImGuiTableFlags_SizingStretchSame)) return;
+    if (!ImGui::BeginTable("shortcuts", 2, ImGuiTableFlags_SizingStretchSame)) return;
     for (const Shortcut& sc : shortcuts) {
         ImGui::TableNextColumn();
         ImVec2 start = ImGui::GetCursorPos();
@@ -196,11 +227,13 @@ void drawShortcuts() {
 void drawControlsPanel(Model& m, float margin) {
     gControls.begin(ImVec2(margin, margin), ImVec2(0, 0));
 
-    // Zoom controls on the right of the title row.
+    // Help and zoom controls on the right of the title row.
     char percent[16];
     std::snprintf(percent, sizeof(percent), "%d%%", (int)std::lround(zoom() * 100));
     float button = ImGui::GetFrameHeight(), gap = 2 * scale();
-    alignRight(2 * button + 2 * gap + ImGui::CalcTextSize(percent).x);
+    alignRight(3 * button + 3 * gap + ImGui::CalcTextSize(percent).x + 8 * scale());
+    if (iconButton("##help", Icon::Help, "Keyboard shortcuts  (F1)")) toggleHelp();
+    ImGui::SameLine(0, gap + 8 * scale());
     if (iconButton("##smaller", Icon::Minus, "Smaller UI  (Ctrl -)")) zoomBy(-0.1f);
     ImGui::SameLine(0, gap);
     ImGui::TextColored(kMuted, "%s", percent);
@@ -212,7 +245,6 @@ void drawControlsPanel(Model& m, float margin) {
         drawScene(m);
         drawPipeline(m);
         drawRendering(m);
-        drawShortcuts();
     }
     gControls.end();
 }
@@ -229,6 +261,18 @@ constexpr Stage kStages[] = {
     {"Sort", &StageTimes::sort, rgb(0xF6AD55)},      {"Transfer", &StageTimes::transfer, rgb(0xF687B3)},
     {"Draw", &StageTimes::draw, rgb(0x68D391)},
 };
+
+// "Interop · Radix block (coarse) · 32-bit keys", for screenshots of the panel.
+std::string configSummary(const PipelineConfig& cfg) {
+    const char* modes[] = {"CPU", "Round trip", "Interop"};
+    std::string out = modes[(int)cfg.mode];
+    const char* dot = "  \xC2\xB7  ";
+    if (cfg.transparency == Transparency::Oit) return out + dot + "OIT, no sort";
+    if (cfg.transparency == Transparency::Unsorted) return out + dot + "unsorted";
+    if (cfg.mode == PipelineMode::Cpu) return out + dot + "std::sort";
+    out += dot + std::string(kAlgoNames[(int)cfg.sortAlgo]);
+    return out + dot + std::to_string(cfg.keyBits) + "-bit keys";
+}
 
 double fpsOf(const FrameStats& s) { return s.frameMs > 0 ? 1000.0 / s.frameMs : 0.0; }
 ImVec4 fpsColor(double fps) { return fps >= 55 ? kGood : fps >= 25 ? kWarn : kBad; }
@@ -281,6 +325,7 @@ void drawSummary(Model& m) {
     ImGui::PlotLines("##frametime", st.history, FrameStats::kHistory, st.head, nullptr, 0.f,
                      std::max(peak, 1.f) * 1.25f, ImVec2(-FLT_MIN, 40 * s));
     ImGui::PopStyleColor();
+    ImGui::TextColored(kMuted, "%s", configSummary(m.cfg).c_str());
 }
 
 // A bar splitting the frame into stages, then a table of their times.
@@ -311,7 +356,15 @@ void drawStageTimings(Model& m) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(text).x);
         ImGui::TextColored(color, "%s", text);
     };
-    auto row = [&](const char* name, double ms, const ImVec4* dot) {
+    // Stages that did no work this frame say why instead of showing ~0 ms.
+    const PipelineConfig& cfg = m.cfg;
+    const bool gpu = cfg.mode != PipelineMode::Cpu;
+    auto noteFor = [&](const Stage& stage) -> const char* {
+        if (!cfg.sorting() && (stage.ms == &StageTimes::keys || stage.ms == &StageTimes::sort)) return "off";
+        if (m.paused && stage.ms == &StageTimes::sim) return "paused";
+        return nullptr;
+    };
+    auto row = [&](const char* name, double ms, const ImVec4* dot, const char* note = nullptr) {
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
         if (dot) {
@@ -324,13 +377,17 @@ void drawStageTimings(Model& m) {
         ImGui::TextColored(dot ? kMuted : kText, "%s", name);  // the total row has no dot and brighter text
         char text[32];
         ImGui::TableSetColumnIndex(1);
+        if (note) {
+            rightAligned(kMuted, note);
+            return;
+        }
         std::snprintf(text, sizeof(text), "%.3f ms", ms);
         rightAligned(kText, text);
         ImGui::TableSetColumnIndex(2);
         std::snprintf(text, sizeof(text), "%.0f%%", total > 0 ? 100.0 * ms / total : 0.0);
         rightAligned(kMuted, text);
     };
-    for (const Stage& stage : kStages) row(stage.name, t.*stage.ms, &stage.color);
+    for (const Stage& stage : kStages) row(stage.name, t.*stage.ms, &stage.color, noteFor(stage));
     row("Total", total, nullptr);
     ImGui::EndTable();
 }
@@ -365,6 +422,53 @@ void drawPanels(Model& m) {
     float margin = 16 * scale();
     drawControlsPanel(m, margin);
     drawPerfPanel(m, margin);
+}
+
+void drawStatusLine(const Model& m) {
+    const double fps = fpsOf(m.stats);
+    char text[160];
+    std::snprintf(text, sizeof text, "%s  \xC2\xB7  %s particles  \xC2\xB7  %s  \xC2\xB7  %.0f fps%s",
+                  kSceneNames[(int)m.scene], withThousands(m.pipe.size()).c_str(),
+                  transparencyLabel(m.cfg.transparency), fps, m.paused ? "  \xC2\xB7  paused" : "");
+    float s = scale();
+    ImVec2 pad(12 * s, 7 * s), size = ImGui::CalcTextSize(text);
+    ImVec2 p0(16 * s, 16 * s), p1(p0.x + size.x + 2 * pad.x, p0.y + size.y + 2 * pad.y);
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(p0, p1, ImGui::GetColorU32(withAlpha(kPanelBg, 0.7f)), (p1.y - p0.y) * 0.5f);
+    dl->AddText(ImVec2(p0.x + pad.x, p0.y + pad.y), ImGui::GetColorU32(kText), text);
+}
+
+void toggleHelp() { gShowHelp = !gShowHelp; }
+
+void drawHelp() {
+    if (!gShowHelp) return;
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(520 * scale(), 0));
+    ImGui::Begin("Keyboard shortcuts", &gShowHelp,
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize);
+    drawShortcuts();
+    ImGui::Dummy(ImVec2(0, 4 * scale()));
+    ImGui::TextColored(kMuted, "F1 or Esc closes this window.");
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) gShowHelp = false;
+    ImGui::End();
+}
+
+void setScene(Model& m, SceneId scene) {
+    m.scene = scene;
+    m.requests.restart = true;
+    m.requests.resetCamera = true;
+}
+
+const char* transparencyLabel(Transparency t) {
+    switch (t) {
+        case Transparency::Sorted: return "Sorted back to front";
+        case Transparency::Unsorted: return "Unsorted";
+        case Transparency::Oit: return "Order-independent (OIT)";
+    }
+    return "?";
 }
 
 void zoomBy(float delta) {
