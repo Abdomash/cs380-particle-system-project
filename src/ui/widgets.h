@@ -20,7 +20,7 @@ bool segmented(const char* id, int* value, const char* const* names, int count);
 // On/off switch. Returns true on change.
 bool toggle(const char* id, bool* value);
 
-enum class Icon { Minus, Plus, ChevronDown, ChevronRight };
+enum class Icon { Minus, Plus, ChevronDown, ChevronRight, Help };
 // Small round button showing an icon, for title bars.
 bool iconButton(const char* id, Icon icon, const char* tooltip);
 

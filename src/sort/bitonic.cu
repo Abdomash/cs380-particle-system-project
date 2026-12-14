@@ -1,6 +1,5 @@
 // Bitonic sorting network. n is padded to a power of two with UINT32_MAX keys,
 // which sort to the end and are dropped.
-#include <cstring>
 
 #include "sort/sort.h"
 

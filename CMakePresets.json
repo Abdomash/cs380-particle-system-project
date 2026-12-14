@@ -1,0 +1,39 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "windows",
+      "displayName": "Windows",
+      "description": "Build directory next to the source. Programs go to bin/<config>/.",
+      "binaryDir": "${sourceDir}/build"
+    },
+    {
+      "name": "wsl",
+      "displayName": "WSL (run cmake.exe from WSL)",
+      "description": "Source in WSL, build directory on the Windows drive, where Visual Studio's CUDA rules work. Programs still go to bin/<config>/ in the source tree.",
+      "binaryDir": "$env{LOCALAPPDATA}/cs380-particles/build"
+    },
+    {
+      "name": "release",
+      "inherits": "windows",
+      "displayName": "Release package (Windows)",
+      "description": "Compiles for every GPU generation from Turing (RTX 20) on, for the downloadable zip.",
+      "binaryDir": "${sourceDir}/build-release",
+      "cacheVariables": { "CMAKE_CUDA_ARCHITECTURES": "all-major" }
+    },
+    {
+      "name": "release-wsl",
+      "inherits": "wsl",
+      "displayName": "Release package (WSL)",
+      "binaryDir": "$env{LOCALAPPDATA}/cs380-particles/build-release",
+      "cacheVariables": { "CMAKE_CUDA_ARCHITECTURES": "all-major" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows", "configurePreset": "windows", "configuration": "Release" },
+    { "name": "wsl", "configurePreset": "wsl", "configuration": "Release" },
+    { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "release-wsl", "configurePreset": "release-wsl", "configuration": "Release" }
+  ]
+}

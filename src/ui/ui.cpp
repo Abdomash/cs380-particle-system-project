@@ -16,12 +16,44 @@ namespace {
 char gToast[128] = "";
 double gToastTime = -1e9;  // glfwGetTime() when the toast was shown
 
-void handleZoomKeys() {
+bool pressed(ImGuiKey key) { return ImGui::IsKeyPressed(key, false); }
+
+// Keyboard shortcuts. The help window (F1) lists them; keep the two in sync.
+void handleShortcuts(Model& m) {
     ImGuiIO& io = ImGui::GetIO();
-    if (!io.KeyCtrl || io.WantTextInput) return;
-    if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) zoomBy(0.1f);
-    if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) zoomBy(-0.1f);
-    if (ImGui::IsKeyPressed(ImGuiKey_0)) zoomBy(0.f);
+    if (io.WantTextInput) return;
+    if (io.KeyCtrl) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd)) zoomBy(0.1f);
+        if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract)) zoomBy(-0.1f);
+        if (ImGui::IsKeyPressed(ImGuiKey_0)) zoomBy(0.f);
+        return;
+    }
+    if (pressed(ImGuiKey_Space)) {
+        m.paused = !m.paused;
+        toast(m.paused ? "Paused" : "Resumed");
+    }
+    if (pressed(ImGuiKey_R)) {
+        m.requests.restart = true;
+        toast("Restarted");
+    }
+    if (pressed(ImGuiKey_C)) {
+        m.requests.resetCamera = true;
+        toast("Camera reset");
+    }
+    if (pressed(ImGuiKey_H)) {
+        m.showPanels = !m.showPanels;
+        toast(m.showPanels ? "Panels shown" : "Panels hidden  \xC2\xB7  press H to show them");
+    }
+    const ImGuiKey sceneKeys[] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4};
+    for (int i = 0; i < 4; ++i)
+        if (pressed(sceneKeys[i])) setScene(m, (SceneId)i);
+    if (pressed(ImGuiKey_S)) {
+        m.cfg.transparency = (Transparency)(((int)m.cfg.transparency + 1) % 3);
+        toast(transparencyLabel(m.cfg.transparency));
+    }
+    if (pressed(ImGuiKey_F1)) toggleHelp();
+    if (pressed(ImGuiKey_F11)) m.requests.fullscreen = true;
+    if (pressed(ImGuiKey_F12)) m.requests.screenshot = true;
 }
 
 // The toast is a pill near the bottom of the screen that fades out.
@@ -48,9 +80,9 @@ void drawToast() {
 
 }  // namespace
 
-void FrameStats::add(const StageTimes& s, double frame) {
+void FrameStats::add(const StageTimes& s, double frame, bool simulated) {
     const double k = 0.05;  // exponential moving average weight
-    t.sim += k * (s.sim - t.sim);
+    if (simulated) t.sim += k * (s.sim - t.sim);
     t.keys += k * (s.keys - t.keys);
     t.sort += k * (s.sort - t.sort);
     t.transfer += k * (s.transfer - t.transfer);
@@ -89,8 +121,10 @@ void drawFrame(Model& m) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
-    handleZoomKeys();
+    handleShortcuts(m);
     if (m.showPanels) drawPanels(m);
+    else drawStatusLine(m);
+    drawHelp();
     drawToast();
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());

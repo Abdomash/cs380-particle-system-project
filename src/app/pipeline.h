@@ -7,6 +7,11 @@
 //   GpuInterop    CUDA writes the OpenGL buffers directly (cudaGraphicsGLRegisterBuffer)
 // On top of GpuInterop: fusedKeys (keys written by the sim kernel) and
 // keyBits = 16 (half the radix passes).
+//
+// Transparency picks how overlapping sprites are composited:
+//   Sorted    sort back to front every frame, then "over" blending (correct)
+//   Unsorted  "over" blending in buffer order (wrong where sprites overlap)
+//   Oit       weighted blended order-independent transparency, no sort (approximate)
 #pragma once
 #include <cstdint>
 #include <vector>
@@ -19,13 +24,19 @@
 enum class PipelineMode { Cpu, GpuRoundTrip, GpuInterop };
 const char* pipelineModeName(PipelineMode m);
 
+enum class Transparency { Sorted, Unsorted, Oit };
+const char* transparencyName(Transparency t);
+
 struct PipelineConfig {
     PipelineMode mode = PipelineMode::GpuInterop;
-    bool sortEnabled = true;
+    Transparency transparency = Transparency::Sorted;
     SortAlgo sortAlgo = SortAlgo::RadixBlockCoarse;  // GPU modes; CpuStdSort = download, sort, upload
     bool fusedKeys = true;
     int keyBits = 32;
     int radixBits = 8;  // digit width of radix_block_coarse (fastest in the radix_bits experiment)
+    OitOptions oit;
+
+    bool sorting() const { return transparency == Transparency::Sorted; }
 };
 
 // Milliseconds spent in each stage of the last update()/draw().
@@ -45,18 +56,21 @@ public:
     void setConfig(const PipelineConfig& cfg);  // restarts the scene if the mode changes
     const PipelineConfig& config() const { return cfg_; }
 
-    void update(const Camera& cam);  // advances one frame (fixed dt)
+    // Advances one frame (fixed dt) and re-sorts for `cam`. With simulate =
+    // false (paused) the particles stay put but the draw order still follows the camera.
+    void update(const Camera& cam, bool simulate = true);
     void draw(const Camera& cam, float alphaScale = 1.f, float sizeScale = 1.f);
     // Waits for the GPU and returns the stage times of the last frame.
     const StageTimes& times();
 
     int size() const { return n_; }
-    int frame() const { return frame_; }
     const Scene& scene() const { return scene_; }
 
     // For tests: current positions, sorted keys and draw order (after update).
     void downloadState(std::vector<float4>& pos, std::vector<uint32_t>& keys, std::vector<uint32_t>& idx);
-    // Replaces the draw order in the index buffer.
+    // Draws in this order until the next sort or transparency change. In the
+    // unsorted and OIT modes it lasts across frames (benchmarks use it for a
+    // shuffled draw order).
     void overrideOrder(const std::vector<uint32_t>& idx);
 
 private:
@@ -86,4 +100,5 @@ private:
     StageTimes times_;
     double hostTransferMs_ = 0, hostSortMs_ = 0;
     bool eventsPending_ = false;
+    bool customOrder_ = false;  // the index buffer holds an order from overrideOrder()
 };

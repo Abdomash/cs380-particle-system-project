@@ -46,10 +46,10 @@ Scene makeScene(SceneId id) {
             P.floorEnabled = 1;
             P.floorY = 0.f;
             P.bounce = 0.35f;
-            s.style = {{0.55f, 0.85f, 1.0f}, {0.05f, 0.2f, 0.7f}, {0.02f, 0.02f, 0.04f}, 0.35f, 0.05f, false};
+            s.style = {{0.55f, 0.85f, 1.0f}, {0.05f, 0.2f, 0.7f}, {0.02f, 0.02f, 0.04f}, 0.22f, 0.05f, false};
             s.numAttractors = 0;
             s.cameraTarget = make_float3(0, 2.2f, 0);
-            s.cameraDistance = 9.f;
+            s.cameraDistance = 12.f;
             s.cameraYaw = 0.6f;
             s.cameraPitch = 0.25f;
             s.boundsRadius = 6.f;
@@ -70,7 +70,7 @@ Scene makeScene(SceneId id) {
             s.style = {{0.75f, 0.85f, 1.0f}, {1.0f, 0.35f, 0.1f}, {0.01f, 0.0f, 0.03f}, 0.3f, 0.05f, false};
             s.numAttractors = 3;
             s.cameraTarget = make_float3(0, 0, 0);
-            s.cameraDistance = 13.f;
+            s.cameraDistance = 17.f;
             s.cameraYaw = 0.3f;
             s.cameraPitch = 0.55f;
             s.boundsRadius = 9.f;
@@ -87,10 +87,10 @@ Scene makeScene(SceneId id) {
             P.drag = 0.5f;
             P.turbulence = 0.5f;
             P.turbulenceFreq = 1.6f;
-            s.style = {{1.0f, 0.55f, 0.2f}, {0.32f, 0.33f, 0.38f}, {0.62f, 0.66f, 0.72f}, 0.045f, 0.16f, false};
+            s.style = {{1.0f, 0.6f, 0.25f}, {0.72f, 0.74f, 0.78f}, {0.04f, 0.045f, 0.06f}, 0.08f, 0.16f, false};
             s.numAttractors = 0;
-            s.cameraTarget = make_float3(0, 3.f, 0);
-            s.cameraDistance = 12.f;
+            s.cameraTarget = make_float3(0, 4.5f, 0);
+            s.cameraDistance = 16.f;
             s.cameraYaw = 0.2f;
             s.cameraPitch = 0.1f;
             s.boundsRadius = 8.f;
@@ -109,7 +109,7 @@ Scene makeScene(SceneId id) {
             s.style = {{0.2f, 1.0f, 0.85f}, {1.0f, 0.2f, 0.6f}, {0.03f, 0.03f, 0.05f}, 0.3f, 0.05f, false};
             s.numAttractors = 16;
             s.cameraTarget = make_float3(0, 0, 0);
-            s.cameraDistance = 14.f;
+            s.cameraDistance = 16.f;
             s.cameraYaw = 0.8f;
             s.cameraPitch = 0.3f;
             s.boundsRadius = 9.f;

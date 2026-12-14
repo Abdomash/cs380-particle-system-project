@@ -66,9 +66,25 @@ LADDERS: dict[str, list[Step]] = {
         Step("gpu_interop_fused", "+ fused key kernel", "gpu_interop", "keys written by the simulation kernel"),
         Step("gpu_interop_fused_16bit", "+ 16-bit depth keys", "gpu_interop_fused", "half the radix passes"),
         Step("gpu_interop_cub_16bit", "CUB sort (reference)", "gpu_interop_fused_16bit", "library sort", reference=True),
-        Step("gpu_interop_nosort", "No sort (lower bound)", "gpu_interop_fused_16bit", "wrong blending", reference=True),
+        Step("gpu_interop_nosort", "No sort (wrong blending)", "gpu_interop_fused_16bit",
+             "skips the sort, but the unsorted draw is slower", reference=True),
     ],
 }
+
+# Sorting vs not sorting vs weighted blended OIT, all on the interop pipeline
+# ("pipeline" experiment, galaxy and smoke scenes). Not a ladder: these are
+# alternatives, so each gets a fixed categorical color; shuffled draw orders
+# reuse their mode's color, dashed.
+TRANSPARENCY = [
+    # key, label, color, linestyle
+    ("gpu_interop_fused_16bit", "Sorted (custom radix, 16-bit keys)", "#2a78d6", "-"),
+    ("gpu_interop_cub_16bit", "Sorted (CUB, 16-bit keys)", "#2a78d6", ":"),
+    ("gpu_interop_nosort", "Unsorted", "#eb6834", "-"),
+    ("gpu_interop_nosort_shuffled", "Unsorted, shuffled order", "#eb6834", "--"),
+    ("gpu_interop_oit", "OIT (fp16)", "#1baf7a", "-"),
+    ("gpu_interop_oit_shuffled", "OIT, shuffled order", "#1baf7a", "--"),
+    ("gpu_interop_oit_fp32", "OIT (fp32)", "#8a63d2", "-"),
+]
 
 
 def step(ladder: str, key: str) -> Step:

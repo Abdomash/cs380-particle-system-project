@@ -8,9 +8,13 @@
 //      Rendering unsorted must differ (otherwise the test proves nothing).
 //   3. Modes: CPU, round-trip and interop pipelines run and produce sorted
 //      output; round trip and interop render identical images.
+//   4. OIT: a single sprite composites exactly like sorted "over" blending,
+//      the same draw order gives the same image, and reversing or shuffling
+//      the order changes it by no more than fp16 rounding.
 #include <algorithm>
 #include <cstdio>
 #include <numeric>
+#include <random>
 
 #include "app/pipeline.h"
 
@@ -26,15 +30,6 @@ int g_failures = 0;
             std::printf("\n");                             \
         }                                                  \
     } while (0)
-
-Camera sceneCamera(const Scene& s) {
-    Camera c;
-    c.target = glm::vec3(s.cameraTarget.x, s.cameraTarget.y, s.cameraTarget.z);
-    c.distance = s.cameraDistance;
-    c.yaw = s.cameraYaw;
-    c.pitch = s.cameraPitch;
-    return c;
-}
 
 // Checks the draw order against keys recomputed from the positions.
 void checkOrder(Pipeline& pipe, const Camera& cam, const char* label) {
@@ -67,6 +62,19 @@ double meanAbsDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
     return s / a.size();
 }
 
+int maxAbsDiff(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    int m = 0;
+    for (size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs((int)a[i] - (int)b[i]));
+    return m;
+}
+
+std::vector<uint8_t> render(Renderer& r, Pipeline& pipe, const Camera& cam) {
+    std::vector<uint8_t> img;
+    pipe.draw(cam);
+    r.readPixels(img);
+    return img;
+}
+
 }  // namespace
 
 int runSelfTest(GLFWwindow*) {
@@ -79,14 +87,12 @@ int runSelfTest(GLFWwindow*) {
     for (SceneId id : allScenes()) {
         for (SortAlgo algo : allSortAlgos()) {
             for (int bits : {32, 16}) {
-                if (bits == 16 && !isStable(algo)) continue;  // bitonic sorts all 32 bits
                 Pipeline pipe(renderer);
                 PipelineConfig cfg;
                 cfg.sortAlgo = algo;
                 cfg.keyBits = bits;
                 pipe.reset(id, n, cfg);
-                Camera cam = sceneCamera(pipe.scene());
-                cam.aspect = 640.f / 360.f;
+                Camera cam = sceneCamera(pipe.scene(), 640.f / 360.f);
                 for (int f = 0; f < frames; ++f) {
                     cam.yaw += 0.01f;  // moving camera: order changes each frame
                     pipe.update(cam);
@@ -104,8 +110,7 @@ int runSelfTest(GLFWwindow*) {
         Pipeline pipe(renderer);
         PipelineConfig cfg;
         pipe.reset(id, n, cfg);
-        Camera cam = sceneCamera(pipe.scene());
-        cam.aspect = 640.f / 360.f;
+        Camera cam = sceneCamera(pipe.scene(), 640.f / 360.f);
         for (int f = 0; f < 60; ++f) pipe.update(cam);
 
         std::vector<uint8_t> gpuImg, cpuImg, unsortedImg;
@@ -126,7 +131,7 @@ int runSelfTest(GLFWwindow*) {
         renderer.readPixels(cpuImg);
 
         PipelineConfig unsorted = cfg;
-        unsorted.sortEnabled = false;
+        unsorted.transparency = Transparency::Unsorted;
         pipe.setConfig(unsorted);
         pipe.draw(cam);
         renderer.readPixels(unsortedImg);
@@ -146,8 +151,7 @@ int runSelfTest(GLFWwindow*) {
             PipelineConfig cfg;
             cfg.mode = modes[m];
             pipe.reset(SceneId::Smoke, 50000, cfg);
-            Camera cam = sceneCamera(pipe.scene());
-            cam.aspect = 640.f / 360.f;
+            Camera cam = sceneCamera(pipe.scene(), 640.f / 360.f);
             for (int f = 0; f < 20; ++f) pipe.update(cam);
             checkOrder(pipe, cam, pipelineModeName(modes[m]));
             pipe.draw(cam);
@@ -159,6 +163,47 @@ int runSelfTest(GLFWwindow*) {
         double c = meanAbsDiff(images[0], images[2]);
         EXPECT(c < 2.0, "CPU and GPU pipelines diverge too much (%.4f)", c);
         std::printf("  cpu vs gpu mean |diff| = %.4f / 255\n", c);
+    }
+
+    std::printf("[oit] single sprite == sorted, order independence\n");
+    {
+        // One particle: OIT resolves to exactly "over" blending, up to rounding.
+        Pipeline pipe(renderer);
+        PipelineConfig cfg;
+        pipe.reset(SceneId::Galaxy, 1, cfg);
+        Camera cam = sceneCamera(pipe.scene(), 640.f / 360.f);
+        for (int f = 0; f < 60; ++f) pipe.update(cam);
+        std::vector<uint8_t> over = render(renderer, pipe, cam);
+        cfg.transparency = Transparency::Oit;
+        pipe.setConfig(cfg);
+        std::vector<uint8_t> oit = render(renderer, pipe, cam);
+        int d = maxAbsDiff(over, oit);
+        EXPECT(d <= 2, "single sprite: OIT differs from over blending by %d / 255", d);
+    }
+    for (SceneId id : {SceneId::Fountain, SceneId::Smoke}) {
+        Pipeline pipe(renderer);
+        PipelineConfig cfg;
+        cfg.transparency = Transparency::Oit;
+        pipe.reset(id, n, cfg);
+        Camera cam = sceneCamera(pipe.scene(), 640.f / 360.f);
+        for (int f = 0; f < 60; ++f) pipe.update(cam);
+
+        std::vector<uint32_t> order(n);
+        std::iota(order.begin(), order.end(), 0u);
+        pipe.overrideOrder(order);
+        std::vector<uint8_t> forward = render(renderer, pipe, cam), again = render(renderer, pipe, cam);
+        std::reverse(order.begin(), order.end());
+        pipe.overrideOrder(order);
+        std::vector<uint8_t> reversed = render(renderer, pipe, cam);
+        std::shuffle(order.begin(), order.end(), std::mt19937(7));
+        pipe.overrideOrder(order);
+        std::vector<uint8_t> shuffled = render(renderer, pipe, cam);
+
+        double rev = meanAbsDiff(forward, reversed), shuf = meanAbsDiff(forward, shuffled);
+        EXPECT(meanAbsDiff(forward, again) == 0.0, "%s: OIT is not deterministic", sceneName(id));
+        EXPECT(rev < 0.5 && shuf < 0.5, "%s: OIT depends on draw order (reversed %.4f, shuffled %.4f)",
+               sceneName(id), rev, shuf);
+        std::printf("  %-8s OIT forward vs reversed %.4f, vs shuffled %.4f / 255\n", sceneName(id), rev, shuf);
     }
 
     std::printf(g_failures ? "SELFTEST FAILED (%d)\n" : "SELFTEST PASSED\n", g_failures);

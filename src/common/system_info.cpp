@@ -88,9 +88,15 @@ std::string systemInfoJson() {
     cudaDeviceGetAttribute(&clockKHz, cudaDevAttrClockRate, dev);
     cudaDeviceGetAttribute(&memClockKHz, cudaDevAttrMemoryClockRate, dev);
     cudaDeviceGetAttribute(&busWidth, cudaDevAttrGlobalMemoryBusWidth, dev);
-    const std::string src = PARTICLES_SOURCE_DIR;
-    std::string commit = run("git -C \"" + src + "\" rev-parse --short HEAD");
-    std::string dirty = run("git -C \"" + src + "\" status --porcelain --untracked-files=no");
+    // The repository in the working directory, where results/ is written. Needs
+    // git on the PATH. Without it the commit is empty and dirty is null (unknown).
+#ifdef _WIN32
+    const std::string quiet = " 2>nul";
+#else
+    const std::string quiet = " 2>/dev/null";
+#endif
+    std::string commit = run("git rev-parse --short HEAD" + quiet);
+    std::string dirty = run("git status --porcelain --untracked-files=no" + quiet);
 #ifdef NDEBUG
     const char* buildType = "Release";
 #else
@@ -108,7 +114,7 @@ std::string systemInfoJson() {
     j << "  \"cuda\": {\"driver\": " << driver << ", \"runtime\": " << runtime << ", \"toolkit\": " << CUDART_VERSION
       << "},\n";
     j << "  \"build\": {\"type\": \"" << buildType << "\", \"cxx_compiler\": \"" << compilerName() << "\"},\n";
-    j << "  \"git\": {\"commit\": \"" << jsonEscape(commit) << "\", \"dirty\": " << (dirty.empty() ? "false" : "true")
+    j << "  \"git\": {\"commit\": \"" << jsonEscape(commit) << "\", \"dirty\": " << (commit.empty() ? "null" : dirty.empty() ? "false" : "true")
       << "}\n";
     j << "}";
     return j.str();

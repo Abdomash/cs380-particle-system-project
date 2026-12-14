@@ -22,6 +22,15 @@ const char* pipelineModeName(PipelineMode m) {
     return "?";
 }
 
+const char* transparencyName(Transparency t) {
+    switch (t) {
+        case Transparency::Sorted: return "sorted";
+        case Transparency::Unsorted: return "unsorted";
+        case Transparency::Oit: return "oit";
+    }
+    return "?";
+}
+
 Pipeline::Pipeline(Renderer& renderer) : renderer_(renderer) {
     for (auto& e : ev_) CUDA_CHECK(cudaEventCreate(&e));
 }
@@ -51,6 +60,7 @@ void Pipeline::reset(SceneId id, int n, const PipelineConfig& cfg, int numAttrac
     frame_ = 0;
     attractorCount_ = numAttractors;
     eventsPending_ = false;
+    customOrder_ = false;
     times_ = {};
 
     host_ = initParticles(n, scene_.params);
@@ -79,8 +89,12 @@ void Pipeline::reset(SceneId id, int n, const PipelineConfig& cfg, int numAttrac
 }
 
 void Pipeline::setConfig(const PipelineConfig& cfg) {
-    if (cfg.mode != cfg_.mode) reset(scene_.id, n_, cfg, attractorCount_);
-    else cfg_ = cfg;
+    if (cfg.mode != cfg_.mode) {
+        reset(scene_.id, n_, cfg, attractorCount_);
+        return;
+    }
+    if (cfg.transparency != cfg_.transparency) customOrder_ = false;
+    cfg_ = cfg;
 }
 
 void Pipeline::mapInterop(float4** pos, float4** vel, uint32_t** idx) {
@@ -107,21 +121,23 @@ void Pipeline::sortKeys(uint32_t* keys, uint32_t* idx) {
     sorter_.sort(cfg_.sortAlgo, keys, idx, n_, 0, cfg_.keyBits, cfg_.radixBits);
 }
 
-void Pipeline::update(const Camera& cam) {
+void Pipeline::update(const Camera& cam, bool simulate) {
     SimParams P = scene_.params;
     advanceFrame(P, frame_);
     sceneAttractors(scene_, P.time, attractorCount_, attractors_);
     P.numAttractors = (int)attractors_.size();
     const KeyParams kp = cam.keyParams(cfg_.keyBits, scene_.boundsRadius);
-    ++frame_;
+    const bool sorting = cfg_.sorting();
+    if (simulate) ++frame_;
+    if (sorting) customOrder_ = false;
     times_ = {};
     hostTransferMs_ = hostSortMs_ = 0;
 
     if (cfg_.mode == PipelineMode::Cpu) {
         auto t0 = Clock::now();
-        simStepCpu(host_.pos.data(), host_.vel.data(), n_, P, attractors_.data());
+        if (simulate) simStepCpu(host_.pos.data(), host_.vel.data(), n_, P, attractors_.data());
         times_.sim = msSince(t0);
-        if (cfg_.sortEnabled) {
+        if (sorting) {
             t0 = Clock::now();
             computeKeysCpu(host_.pos.data(), n_, kp, hostKeys_.data(), hostIdx_.data());
             times_.keys = msSince(t0);
@@ -130,7 +146,7 @@ void Pipeline::update(const Camera& cam) {
             times_.sort = msSince(t0);
         }
         t0 = Clock::now();
-        renderer_.upload(host_.pos.data(), host_.vel.data(), cfg_.sortEnabled ? hostIdx_.data() : nullptr, n_);
+        renderer_.upload(host_.pos.data(), host_.vel.data(), sorting ? hostIdx_.data() : nullptr, n_);
         times_.transfer = msSince(t0);
         return;
     }
@@ -146,35 +162,47 @@ void Pipeline::update(const Camera& cam) {
         idx = dIdx_.get();
     }
     hostTransferMs_ += msSince(t0);
-    if (P.numAttractors > 0)
+    if (simulate && P.numAttractors > 0)
         CUDA_CHECK(cudaMemcpyAsync(dAttr_.get(), attractors_.data(), P.numAttractors * sizeof(float4),
                                    cudaMemcpyHostToDevice));
 
     CUDA_CHECK(cudaEventRecord(ev_[0]));
-    const bool fused = cfg_.sortEnabled && cfg_.fusedKeys;
+    const bool fused = simulate && sorting && cfg_.fusedKeys;
     if (fused) simStepFusedKeys(pos, vel, n_, P, dAttr_.get(), kp, dKeys_.get(), idx);
-    else simStepSoA(SimVariant::SoASharedFast, pos, vel, n_, P, dAttr_.get());
+    else if (simulate) simStepSoA(SimVariant::SoASharedFast, pos, vel, n_, P, dAttr_.get());
     CUDA_CHECK(cudaEventRecord(ev_[1]));
-    if (cfg_.sortEnabled && !fused) computeKeysGpu(pos, n_, kp, dKeys_.get(), idx);
+    if (sorting && !fused) computeKeysGpu(pos, n_, kp, dKeys_.get(), idx);
     CUDA_CHECK(cudaEventRecord(ev_[2]));
-    if (cfg_.sortEnabled) sortKeys(dKeys_.get(), idx);
+    if (sorting) sortKeys(dKeys_.get(), idx);
     CUDA_CHECK(cudaEventRecord(ev_[3]));
     eventsPending_ = true;
 
+    // The round trip's first copy would otherwise wait for the kernels and
+    // count their time again as transfer.
+    if (cfg_.mode == PipelineMode::GpuRoundTrip) CUDA_CHECK(cudaEventSynchronize(ev_[3]));
     t0 = Clock::now();
     if (cfg_.mode == PipelineMode::GpuInterop) {
         unmapInterop();
     } else {
         CUDA_CHECK(cudaMemcpy(pinnedPos_, pos, (size_t)n_ * sizeof(float4), cudaMemcpyDeviceToHost));
         CUDA_CHECK(cudaMemcpy(pinnedVel_, vel, (size_t)n_ * sizeof(float4), cudaMemcpyDeviceToHost));
-        if (cfg_.sortEnabled) CUDA_CHECK(cudaMemcpy(pinnedIdx_, idx, (size_t)n_ * 4, cudaMemcpyDeviceToHost));
-        renderer_.upload(pinnedPos_, pinnedVel_, cfg_.sortEnabled ? pinnedIdx_ : nullptr, n_);
+        if (sorting) CUDA_CHECK(cudaMemcpy(pinnedIdx_, idx, (size_t)n_ * 4, cudaMemcpyDeviceToHost));
+        renderer_.upload(pinnedPos_, pinnedVel_, sorting ? pinnedIdx_ : nullptr, n_);
     }
     hostTransferMs_ += msSince(t0);
 }
 
 void Pipeline::draw(const Camera& cam, float alphaScale, float sizeScale) {
-    renderer_.draw(n_, cfg_.sortEnabled, cam, scene_.style, alphaScale * countAlphaScale(n_), sizeScale);
+    DrawOptions opt;
+    opt.indexed = cfg_.sorting() || customOrder_;
+    opt.oit = cfg_.transparency == Transparency::Oit;
+    opt.oitOptions = cfg_.oit;
+    const KeyParams kp = cam.keyParams(32, scene_.boundsRadius);
+    opt.nearDepth = kp.nearDepth;
+    opt.farDepth = kp.farDepth;
+    opt.alphaScale = alphaScale * countAlphaScale(n_);
+    opt.sizeScale = sizeScale;
+    renderer_.draw(n_, cam, scene_.style, opt);
 }
 
 const StageTimes& Pipeline::times() {
@@ -220,4 +248,7 @@ void Pipeline::downloadState(std::vector<float4>& pos, std::vector<uint32_t>& ke
     }
 }
 
-void Pipeline::overrideOrder(const std::vector<uint32_t>& idx) { renderer_.upload(nullptr, nullptr, idx.data(), n_); }
+void Pipeline::overrideOrder(const std::vector<uint32_t>& idx) {
+    renderer_.upload(nullptr, nullptr, idx.data(), n_);
+    customOrder_ = true;
+}

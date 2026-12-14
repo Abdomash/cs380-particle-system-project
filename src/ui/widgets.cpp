@@ -124,6 +124,12 @@ bool iconButton(const char* id, Icon icon, const char* tooltip) {
             dl->AddPolyline(pts, 3, col, 0, thickness);
             break;
         }
+        case Icon::Help: {
+            ImVec2 q = ImGui::CalcTextSize("?");
+            dl->AddCircle(c, r * 1.7f, col, 0, thickness * 0.75f);
+            dl->AddText(ImVec2(c.x - q.x * 0.5f, c.y - q.y * 0.5f), col, "?");
+            break;
+        }
     }
     return pressed;
 }
