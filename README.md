@@ -42,8 +42,7 @@ A CS380 GPGPU project that builds every component step by step, from a naive bas
 
 ## Download
 
-1. Download `CS380-Particles-1.0.1-win64.zip` from the [latest release](https://github.com/Abdomash/cs380-particle-system-project/releases/latest).
-2. Unzip it anywhere and double-click `particles.exe`.
+Download [`particles.exe`](https://github.com/Abdomash/cs380-particle-system-project/releases/latest/download/particles.exe) and double-click it. The [latest release](https://github.com/Abdomash/cs380-particle-system-project/releases/latest) also has the benchmarks (`particles_bench.exe`) and the unit tests (`particles_tests.exe`). Each program is a single file.
 
 You need Windows 10 or 11, an NVIDIA GeForce RTX 20 series GPU or newer, and an NVIDIA driver from version 580 on. Nothing else needs to be installed.
 
@@ -270,16 +269,14 @@ cmake.exe --build --preset wsl
 
 Starting the program from Windows Explorer on a `\\wsl.localhost` path shows an "Open File – Security Warning", because Explorer treats WSL as a network location. Running it from the WSL shell does not.
 
-### Release package
+### Release build
 
 ```powershell
 cmake --preset release            # from WSL: cmake.exe --preset release-wsl
 cmake --build --preset release    # from WSL: cmake.exe --build --preset release-wsl
-cd build-release                  # from WSL: the build-release folder next to the wsl build
-cpack -C Release
 ```
 
-The release preset compiles for every GPU generation the toolkit supports and leaves out kernel line info, and CPack writes `CS380-Particles-<version>-win64.zip` with the three programs, a short readme and the licenses.
+The release preset compiles for every GPU generation the toolkit supports, and leaves out kernel line info. The three programs in `bin\Release\` are the files attached to each release.
 
 ## Testing
 
@@ -401,7 +398,7 @@ src/
 tests/        unit tests
 third_party/  glad OpenGL loader
 analysis/     plotting and summary scripts (Python, uv)
-packaging/    readme shipped in the release zip
+packaging/    Windows manifest compiled into the programs
 results/      benchmark runs (CSV, figures, screenshots)
 ```
 

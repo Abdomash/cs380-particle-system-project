@@ -65,7 +65,7 @@ target_include_directories(particles_core PUBLIC src)
 target_link_libraries(particles_core PUBLIC CUDA::cudart glad glfw glm::glm OpenGL::GL)
 target_compile_options(particles_core PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-diag-suppress=20012>)  # noise from glm headers
-# Kernel line numbers for Nsight. They embed source paths, so the release package turns them off.
+# Kernel line numbers for Nsight. They embed source paths, so the release presets turn them off.
 option(CUDA_LINEINFO "Compile kernels with -lineinfo" ON)
 if(CUDA_LINEINFO)
     target_compile_options(particles_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>)
@@ -136,14 +136,3 @@ set_target_properties(particles_ui PROPERTIES FOLDER "UI")
 set_target_properties(glad imgui glfw glm update_mappings PROPERTIES FOLDER "Third Party")
 source_group(TREE ${CMAKE_SOURCE_DIR}/src PREFIX "src" FILES ${CORE_SOURCES} ${UI_SOURCES})
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT particles)
-
-# ---------------------------------------------------------------- release package
-# cpack -C Release (in the build directory) writes CS380-Particles-<version>-win64.zip.
-install(TARGETS particles particles_bench particles_tests RUNTIME DESTINATION .)
-install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
-install(FILES packaging/README.txt DESTINATION .)
-set(CPACK_GENERATOR ZIP)
-set(CPACK_PACKAGE_NAME "CS380-Particles")
-set(CPACK_PACKAGE_FILE_NAME "CS380-Particles-${PROJECT_VERSION}-win64")
-set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
-include(CPack)
