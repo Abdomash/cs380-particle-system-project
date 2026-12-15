@@ -72,8 +72,10 @@ std::string jsonEscape(const std::string& s) {
 }
 
 std::string gpuName() {
+    int dev = 0;
     cudaDeviceProp prop{};
-    cudaGetDeviceProperties(&prop, 0);
+    cudaGetDevice(&dev);
+    cudaGetDeviceProperties(&prop, dev);
     return prop.name;
 }
 

@@ -24,6 +24,13 @@
 enum class PipelineMode { Cpu, GpuRoundTrip, GpuInterop };
 const char* pipelineModeName(PipelineMode m);
 
+// Moves CUDA to the GPU that OpenGL runs on. Call it once, after creating the
+// window and before allocating GPU memory. Returns false if OpenGL runs on a GPU
+// CUDA cannot use (the integrated one of a laptop). Pipelines asked for
+// GpuInterop then use GpuRoundTrip, which needs no sharing.
+bool connectCudaToGl();
+bool interopAvailable();
+
 enum class Transparency { Sorted, Unsorted, Oit };
 const char* transparencyName(Transparency t);
 

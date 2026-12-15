@@ -16,11 +16,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <filesystem>
 #include <string>
 
 #include "app/pipeline.h"
 #include "common/image_io.h"
+#include "common/platform.h"
 #include "ui/ui.h"
 
 int runSelfTest(GLFWwindow* window);
@@ -39,7 +39,17 @@ struct Options {
 };
 
 [[noreturn]] void usage(const char* msg) {
-    std::fprintf(stderr, "%s\nsee the comment at the top of src/app/main.cpp for options\n", msg);
+    std::fprintf(stderr,
+                 "%s\n\n"
+                 "particles [--scene fountain|galaxy|smoke|swarm] [--n 1000000]\n"
+                 "          [--mode cpu|gpu_roundtrip|gpu_interop] [--sort <algo>|none] [--oit]\n"
+                 "          [--key-bits 32|16] [--no-fused] [--attractors K]\n"
+                 "          [--frames N] [--screenshot out.png] [--hidden]\n"
+                 "particles --selftest [--hidden]\n\n"
+                 "sort algorithms:",
+                 msg);
+    for (SortAlgo a : allSortAlgos()) std::fprintf(stderr, " %s", sortAlgoName(a));
+    std::fprintf(stderr, "\n");
     std::exit(2);
 }
 
@@ -88,31 +98,6 @@ Options parseArgs(int argc, char** argv) {
         }
     }
     return o;
-}
-
-// Exits with a readable message when there is no usable NVIDIA GPU.
-void checkGpu() {
-    int count = 0;
-    cudaError_t err = cudaGetDeviceCount(&count);
-    char msg[512];
-    if (err == cudaErrorInsufficientDriver) {
-        fatalError("The NVIDIA driver is too old for this build. Install the latest driver from nvidia.com.");
-    } else if (err != cudaSuccess || count == 0) {
-        std::snprintf(msg, sizeof msg,
-                      "No CUDA-capable NVIDIA GPU was found (%s).\n\n"
-                      "This program needs an NVIDIA GPU, GeForce RTX 20 series or newer.",
-                      err != cudaSuccess ? cudaGetErrorString(err) : "no devices");
-        fatalError(msg);
-    }
-    cudaDeviceProp prop{};
-    CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
-    if (prop.major * 10 + prop.minor < 75) {
-        std::snprintf(msg, sizeof msg,
-                      "%s (compute capability %d.%d) is too old. This program needs an NVIDIA GPU with "
-                      "compute capability 7.5 or newer (GeForce RTX 20 series or newer).",
-                      prop.name, prop.major, prop.minor);
-        fatalError(msg);
-    }
 }
 
 struct Viewer {
@@ -196,13 +181,12 @@ void saveWindowScreenshot(int width, int height) {
     glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
     for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;  // the window is opaque
 
-    std::error_code ec;
-    std::filesystem::create_directories("screenshots", ec);
     char stamp[32];
     std::time_t t = std::time(nullptr);
     std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&t));
-    const std::string path = std::string("screenshots/particles-") + stamp + ".png";
-    const bool ok = writePng(path, px, width, height, true);
+    const std::string dir = writableDir("screenshots");
+    const std::string path = dir + "/particles-" + stamp + ".png";
+    const bool ok = !dir.empty() && writePng(path, px, width, height, true);
     ui::toast(ok ? ("Saved " + path).c_str() : "Could not save the screenshot");
 }
 
@@ -236,6 +220,7 @@ int runViewer(GLFWwindow* window, Options& o) {
     // Frames in between still re-sort for the current camera.
     const double stepSeconds = pipe.scene().params.dt;
     double simClock = 0;
+    int rc = 0;
 
     for (int frame = 0; !glfwWindowShouldClose(window); ++frame) {
         glfwPollEvents();
@@ -252,6 +237,10 @@ int runViewer(GLFWwindow* window, Options& o) {
         }
 
         // Apply what the UI asked for last frame.
+        if (cfg.mode == PipelineMode::GpuInterop && !interopAvailable()) {
+            cfg.mode = PipelineMode::GpuRoundTrip;
+            ui::toast("No interop: OpenGL is not on the NVIDIA GPU. Copying through the CPU.");
+        }
         if (req.restart) {
             pipe.reset(o.scene, o.n, cfg, o.attractors);
             updateTitle(window, pipe);
@@ -284,9 +273,10 @@ int runViewer(GLFWwindow* window, Options& o) {
             if (!o.screenshot.empty()) {
                 std::vector<uint8_t> px;
                 renderer.readPixels(px);
-                if (!writePng(o.screenshot, px, renderer.width(), renderer.height(), true))
+                if (!writePng(o.screenshot, px, renderer.width(), renderer.height(), true)) {
                     std::fprintf(stderr, "could not write %s\n", o.screenshot.c_str());
-                else std::printf("wrote %s\n", o.screenshot.c_str());
+                    rc = 1;
+                } else std::printf("wrote %s\n", o.screenshot.c_str());
             }
             break;
         }
@@ -298,15 +288,16 @@ int runViewer(GLFWwindow* window, Options& o) {
     }
 
     ui::shutdown();
-    return 0;
+    return rc;
 }  // the pipeline unregisters its interop buffers here, while the GL context still exists
 
 }  // namespace
 
 int main(int argc, char** argv) {
     Options o = parseArgs(argc, argv);
-    checkGpu();
+    requireGpu();
     GLFWwindow* window = createGlWindow(1280, 720, "CS380 particles", !o.hidden);
+    connectCudaToGl();
     int rc = o.selftest ? runSelfTest(window) : runViewer(window, o);
     destroyGlWindow(window);
     return rc;

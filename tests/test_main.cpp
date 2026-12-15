@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "common/platform.h"
 #include "scan/scan.h"
 #include "sim/scenes.h"
 #include "sim/sim.h"
@@ -36,7 +37,7 @@ std::string g_current;
         ++g_checks;                                                            \
         if (!(cond)) {                                                         \
             ++g_failures;                                                      \
-            std::printf("  FAIL [%s] %s:%d: ", g_current.c_str(), __FILE__, __LINE__); \
+            std::printf("  FAIL [%s] line %d: ", g_current.c_str(), __LINE__); \
             std::printf(__VA_ARGS__);                                          \
             std::printf("\n");                                                 \
         }                                                                      \
@@ -323,6 +324,7 @@ void testSim() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    requireGpu();
     const std::string filter = argc > 1 ? argv[1] : "";
     struct Test { const char* name; void (*fn)(); };
     const Test tests[] = {{"scan", testScan}, {"sort", testSort}, {"keys", testKeys}, {"sim", testSim}};

@@ -13,7 +13,7 @@
 namespace ui {
 namespace {
 
-char gToast[128] = "";
+char gToast[512] = "";
 double gToastTime = -1e9;  // glfwGetTime() when the toast was shown
 
 bool pressed(ImGuiKey key) { return ImGui::IsKeyPressed(key, false); }

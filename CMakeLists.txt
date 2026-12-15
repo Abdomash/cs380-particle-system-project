@@ -21,7 +21,7 @@ endif()
 # Static C++ runtime, so the programs run without the Visual C++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(CS380_ParticleSystem VERSION 1.0.0 LANGUAGES C CXX CUDA)
+project(CS380_ParticleSystem VERSION 1.0.1 LANGUAGES C CXX CUDA)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CUDA_STANDARD 17)
@@ -64,7 +64,12 @@ add_library(particles_core STATIC ${CORE_SOURCES})
 target_include_directories(particles_core PUBLIC src)
 target_link_libraries(particles_core PUBLIC CUDA::cudart glad glfw glm::glm OpenGL::GL)
 target_compile_options(particles_core PRIVATE
-    $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo -diag-suppress=20012>)  # 20012: noise from glm headers
+    $<$<COMPILE_LANGUAGE:CUDA>:-diag-suppress=20012>)  # noise from glm headers
+# Kernel line numbers for Nsight. They embed source paths, so the release package turns them off.
+option(CUDA_LINEINFO "Compile kernels with -lineinfo" ON)
+if(CUDA_LINEINFO)
+    target_compile_options(particles_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>)
+endif()
 if(MSVC)  # CUB (CUDA 13+) requires the standard-conforming preprocessor
     target_compile_options(particles_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>)
 endif()
@@ -93,13 +98,18 @@ target_link_libraries(particles_ui PUBLIC particles_core imgui)
 # Programs land in bin/<config>/ inside the source tree, also when the build
 # directory is elsewhere (the wsl preset).
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
-add_executable(particles src/app/main.cpp src/app/selftest.cpp)
+if(MSVC)
+    # UTF-8 paths and arguments. Copied because the manifest tool cannot read \\wsl.localhost paths.
+    set(MANIFEST ${CMAKE_BINARY_DIR}/generated/utf8.manifest)
+    configure_file(packaging/utf8.manifest ${MANIFEST} COPYONLY)
+endif()
+add_executable(particles src/app/main.cpp src/app/selftest.cpp ${MANIFEST})
 target_link_libraries(particles PRIVATE particles_core particles_ui)
 
-add_executable(particles_bench src/bench/bench_main.cpp src/bench/results.h src/bench/results.cpp)
+add_executable(particles_bench src/bench/bench_main.cpp src/bench/results.h src/bench/results.cpp ${MANIFEST})
 target_link_libraries(particles_bench PRIVATE particles_core)
 
-add_executable(particles_tests tests/test_main.cpp)
+add_executable(particles_tests tests/test_main.cpp ${MANIFEST})
 target_link_libraries(particles_tests PRIVATE particles_core)
 
 # Source in WSL: files that Windows writes there are not executable, so mark

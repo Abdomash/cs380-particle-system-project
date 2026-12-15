@@ -20,14 +20,14 @@
       "displayName": "Release package (Windows)",
       "description": "Compiles for every GPU generation from Turing (RTX 20) on, for the downloadable zip.",
       "binaryDir": "${sourceDir}/build-release",
-      "cacheVariables": { "CMAKE_CUDA_ARCHITECTURES": "all-major" }
+      "cacheVariables": { "CMAKE_CUDA_ARCHITECTURES": "all-major", "CUDA_LINEINFO": "OFF" }
     },
     {
       "name": "release-wsl",
       "inherits": "wsl",
       "displayName": "Release package (WSL)",
       "binaryDir": "$env{LOCALAPPDATA}/cs380-particles/build-release",
-      "cacheVariables": { "CMAKE_CUDA_ARCHITECTURES": "all-major" }
+      "cacheVariables": { "CMAKE_CUDA_ARCHITECTURES": "all-major", "CUDA_LINEINFO": "OFF" }
     }
   ],
   "buildPresets": [

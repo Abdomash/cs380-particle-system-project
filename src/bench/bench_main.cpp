@@ -32,6 +32,7 @@
 #include "app/pipeline.h"
 #include "bench/results.h"
 #include "common/image_io.h"
+#include "common/platform.h"
 #include "common/system_info.h"
 #include "scan/scan.h"
 #include "sim/scenes.h"
@@ -79,7 +80,9 @@ void flushL2() {
     static int counter = 0;
     if (!bytes) {
         int l2 = 0;
-        CUDA_CHECK(cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, 0));
+        int dev = 0;
+        CUDA_CHECK(cudaGetDevice(&dev));
+        CUDA_CHECK(cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, dev));
         bytes = std::max<size_t>(2 * (size_t)l2, 16u << 20);
         scratch.resize(bytes);
     }
@@ -392,6 +395,7 @@ void benchPipeline(const Settings& s, ResultWriter& w, Renderer& renderer) {
     for (long long n : sizes(s, 16, 22)) {
         for (const PipelineVariant& pv : pipelineVariants()) {
             if (pv.cfg.mode == PipelineMode::Cpu && n > (1LL << 20)) continue;
+            if (pv.cfg.mode == PipelineMode::GpuInterop && !interopAvailable()) continue;
             Pipeline pipe(renderer);
             pipe.reset(scene, (int)n, pv.cfg);
             if (pv.shuffled) pipe.overrideOrder(shuffledOrder((int)n));
@@ -551,7 +555,13 @@ Settings parseArgs(int argc, char** argv) {
         else if (a == "--warmup") s.warmup = std::stoi(next());
         else if (a == "--max-log2") s.maxLog2 = std::stoi(next());
         else {
-            std::fprintf(stderr, "unknown option %s (see src/bench/bench_main.cpp)\n", a.c_str());
+            std::fprintf(stderr, 
+                         "unknown option %s\n\n"
+                         "particles_bench [--out DIR] [--experiments a,b,...] [--quick]\n"
+                         "                [--reps R] [--warmup W] [--max-log2 K]\n\nexperiments:",
+                         a.c_str());
+            for (const auto& e : kAllExperiments) std::fprintf(stderr, " %s", e.c_str());
+            std::fprintf(stderr, "\n");
             std::exit(2);
         }
     }
@@ -561,18 +571,32 @@ Settings parseArgs(int argc, char** argv) {
         s.cpuReps = 2;
         s.warmup = std::min(s.warmup, 2);
     }
-    if (s.out.empty()) {
-        std::string gpu = gpuName();
-        for (char& c : gpu) c = std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '-';
-        s.out = "results/" + timestampForPath() + "_" + gpu;  // relative to the working directory
-    }
     return s;
+}
+
+std::string defaultOutDir() {
+    const std::string results = writableDir("results");
+    if (results.empty()) fatalError("Cannot write results here. Choose a folder with --out.");
+    std::string gpu = gpuName();
+    for (char& c : gpu) c = std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '-';
+    return results + "/" + timestampForPath() + "_" + gpu;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
     Settings s = parseArgs(argc, argv);
+    auto want = [&](const char* e) { return s.experiments.count(e) > 0; };
+
+    // The window comes first because it decides which GPU every experiment runs on.
+    requireGpu();
+    GLFWwindow* window = nullptr;
+    if (want("pipeline") || want("visual")) {
+        window = createGlWindow(1280, 720, "particles_bench", false);
+        if (!connectCudaToGl()) std::fprintf(stderr, "Skipping the interop variants of the pipeline experiment.\n");
+    }
+    if (s.out.empty()) s.out = defaultOutDir();
+    if (!makeDirs(s.out)) fatalError("Cannot create " + s.out + ". Choose another folder with --out.");
     ResultWriter w(s.out);
     std::fprintf(stderr, "writing results to %s\n", s.out.c_str());
 
@@ -585,7 +609,6 @@ int main(int argc, char** argv) {
          << ", \"max_log2\": " << s.maxLog2 << "},\n\"system\": " << systemInfoJson() << "\n}";
     w.writeMeta(meta.str());
 
-    auto want = [&](const char* e) { return s.experiments.count(e) > 0; };
     if (want("scan")) benchScan(s, w);
     if (want("sort")) benchSort(s, w);
     if (want("sort_dist")) benchSortDist(s, w);
@@ -593,8 +616,7 @@ int main(int argc, char** argv) {
     if (want("key_bits")) benchKeyBits(s, w);
     if (want("sim")) benchSim(s, w);
     if (want("sim_attractors")) benchSimAttractors(s, w);
-    if (want("pipeline") || want("visual")) {
-        GLFWwindow* window = createGlWindow(1280, 720, "particles_bench", false);
+    if (window) {
         {
             Renderer renderer;
             renderer.init(1280, 720);

@@ -6,16 +6,24 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <utility>
 
-#define CUDA_CHECK(call)                                                        \
-    do {                                                                        \
-        cudaError_t err_ = (call);                                              \
-        if (err_ != cudaSuccess) {                                              \
-            std::fprintf(stderr, "CUDA error '%s' at %s:%d\n  %s\n",           \
-                         cudaGetErrorString(err_), __FILE__, __LINE__, #call);  \
-            std::exit(EXIT_FAILURE);                                            \
-        }                                                                       \
+#include "common/platform.h"
+
+[[noreturn]] inline void cudaFailed(cudaError_t err, const char* file, int line, const char* call) {
+    // The file name only: the full path is from the machine that built the program.
+    for (const char* p = file; *p; ++p)
+        if (*p == '/' || *p == '\\') file = p + 1;
+    std::string msg = std::string("CUDA error: ") + cudaGetErrorString(err);
+    if (err == cudaErrorMemoryAllocation) msg += "\n\nThe GPU ran out of memory. Try fewer particles.";
+    fatalError(msg + "\n\n(" + file + ":" + std::to_string(line) + ", " + call + ")");
+}
+
+#define CUDA_CHECK(call)                                                             \
+    do {                                                                             \
+        cudaError_t err_ = (call);                                                   \
+        if (err_ != cudaSuccess) cudaFailed(err_, __FILE__, __LINE__, #call);        \
     } while (0)
 
 #define CUDA_CHECK_LAST() CUDA_CHECK(cudaGetLastError())

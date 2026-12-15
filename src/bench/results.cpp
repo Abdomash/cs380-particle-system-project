@@ -4,6 +4,8 @@
 #include <ctime>
 #include <filesystem>
 
+#include "common/platform.h"
+
 ResultWriter::ResultWriter(std::string dir) : dir_(std::move(dir)) { makeDirs(dir_); }
 
 ResultWriter::~ResultWriter() {
@@ -16,10 +18,7 @@ void ResultWriter::add(const std::string& experiment, const std::string& variant
     FILE*& f = files_[experiment];
     if (!f) {
         f = std::fopen((dir_ + "/" + experiment + ".csv").c_str(), "w");
-        if (!f) {
-            std::perror(("cannot open " + experiment + ".csv").c_str());
-            std::exit(1);
-        }
+        if (!f) fatalError("Cannot write " + dir_ + "/" + experiment + ".csv");
         std::fprintf(f, "experiment,variant,n,distribution,param,param_value,metric,rep,value\n");
     }
     std::fprintf(f, "%s,%s,%lld,%s,%s,%s,%s,%d,%.6g\n", experiment.c_str(), variant.c_str(), n, distribution.c_str(),

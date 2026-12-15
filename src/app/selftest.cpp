@@ -25,7 +25,7 @@ int g_failures = 0;
     do {                                                   \
         if (!(cond)) {                                     \
             ++g_failures;                                  \
-            std::printf("  FAIL %s:%d: ", __FILE__, __LINE__); \
+            std::printf("  FAIL line %d: ", __LINE__);      \
             std::printf(__VA_ARGS__);                      \
             std::printf("\n");                             \
         }                                                  \

@@ -1,24 +1,17 @@
 #include "render/gl_context.h"
 
 #include <cstdio>
-#include <cstdlib>
+
+#include "common/platform.h"
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#endif
-
-void fatalError(const char* message) {
-    std::fprintf(stderr, "%s\n", message);
-#ifdef _WIN32
-    // Only when the console belongs to this process alone, i.e. the program
-    // was double-clicked. Run from a terminal, the printed message is enough.
-    DWORD pids[2];
-    if (GetConsoleProcessList(pids, 2) <= 1) MessageBoxA(nullptr, message, "CS380 particles", MB_OK | MB_ICONERROR);
-#endif
-    std::exit(1);
+// Laptops with two GPUs: ask the NVIDIA and AMD drivers for the discrete GPU.
+// OpenGL would otherwise run on the integrated one, where CUDA cannot reach it.
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
+#endif
 
 static void glfwErrorCallback(int code, const char* msg) { std::fprintf(stderr, "GLFW error %d: %s\n", code, msg); }
 

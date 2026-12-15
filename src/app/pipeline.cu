@@ -11,7 +11,30 @@ using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
+
+bool gInterop = true;
+
+PipelineConfig supported(PipelineConfig cfg) {
+    if (cfg.mode == PipelineMode::GpuInterop && !gInterop) cfg.mode = PipelineMode::GpuRoundTrip;
+    return cfg;
+}
 }  // namespace
+
+bool connectCudaToGl() {
+    unsigned count = 0;
+    int dev = 0;
+    cudaDeviceProp prop{};
+    gInterop = cudaGLGetDevices(&count, &dev, 1, cudaGLDeviceListAll) == cudaSuccess && count > 0 &&
+               cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major * 10 + prop.minor >= 75 &&
+               cudaSetDevice(dev) == cudaSuccess;
+    cudaGetLastError();  // a failed query is an answer here, not an error for the next CUDA_CHECK_LAST
+    if (!gInterop)
+        std::fprintf(stderr, "OpenGL runs on %s, which CUDA cannot share buffers with. Copying through the CPU instead.\n",
+                     (const char*)glGetString(GL_RENDERER));
+    return gInterop;
+}
+
+bool interopAvailable() { return gInterop; }
 
 const char* pipelineModeName(PipelineMode m) {
     switch (m) {
@@ -54,7 +77,7 @@ void Pipeline::releaseGpu() {
 
 void Pipeline::reset(SceneId id, int n, const PipelineConfig& cfg, int numAttractors) {
     releaseGpu();
-    cfg_ = cfg;
+    cfg_ = supported(cfg);
     scene_ = makeScene(id);
     n_ = n;
     frame_ = 0;
@@ -88,7 +111,8 @@ void Pipeline::reset(SceneId id, int n, const PipelineConfig& cfg, int numAttrac
     }
 }
 
-void Pipeline::setConfig(const PipelineConfig& cfg) {
+void Pipeline::setConfig(const PipelineConfig& requested) {
+    const PipelineConfig cfg = supported(requested);
     if (cfg.mode != cfg_.mode) {
         reset(scene_.id, n_, cfg, attractorCount_);
         return;

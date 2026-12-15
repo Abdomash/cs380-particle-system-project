@@ -1,5 +1,7 @@
 #include "render/renderer.h"
 
+#include "common/platform.h"
+
 #include <glm/gtc/type_ptr.hpp>
 #include <cmath>
 #include <cstdio>
@@ -97,8 +99,7 @@ GLuint compile(GLenum type, const std::string& src) {
     if (!ok) {
         char log[2048];
         glGetShaderInfoLog(s, sizeof log, nullptr, log);
-        std::fprintf(stderr, "shader compile error:\n%s\n", log);
-        std::exit(1);
+        fatalError(std::string("Shader compile error:\n") + log);
     }
     return s;
 }
@@ -114,8 +115,7 @@ GLuint link(const std::string& vs, const std::string& fs) {
     if (!ok) {
         char log[2048];
         glGetProgramInfoLog(p, sizeof log, nullptr, log);
-        std::fprintf(stderr, "program link error:\n%s\n", log);
-        std::exit(1);
+        fatalError(std::string("Shader link error:\n") + log);
     }
     glDeleteShader(v);
     glDeleteShader(f);
@@ -175,10 +175,8 @@ void Renderer::resizeTarget(int width, int height) {
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTex_, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        std::fprintf(stderr, "framebuffer incomplete\n");
-        std::exit(1);
-    }
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        fatalError("Could not create the framebuffer.");
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     releaseOitTargets();  // recreated at the new size on the next OIT draw
 }
@@ -198,10 +196,8 @@ void Renderer::createOitTargets(bool fp32) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, revealTex_, 0);
     const GLenum targets[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     glDrawBuffers(2, targets);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        std::fprintf(stderr, "OIT framebuffer incomplete\n");
-        std::exit(1);
-    }
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        fatalError("Could not create the OIT framebuffer.");
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
