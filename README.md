@@ -42,7 +42,7 @@ A CS380 GPGPU project that builds every component step by step, from a naive bas
 
 ## Download
 
-Download [`particles.exe`](https://github.com/Abdomash/cs380-particle-system-project/releases/latest/download/particles.exe) and double-click it. The [latest release](https://github.com/Abdomash/cs380-particle-system-project/releases/latest) also has the benchmarks (`particles_bench.exe`) and the unit tests (`particles_tests.exe`). Each program is a single file.
+Download [`particles.exe`](https://github.com/Abdomash/cs380-particle-system-project/releases/latest/download/particles.exe) and double-click it. The benchmarks and unit tests are built [from source](#build-from-source).
 
 You need Windows 10 or 11, an NVIDIA GeForce RTX 20 series GPU or newer, and an NVIDIA driver from version 580 on. Nothing else needs to be installed.
 
@@ -276,7 +276,7 @@ cmake --preset release            # from WSL: cmake.exe --preset release-wsl
 cmake --build --preset release    # from WSL: cmake.exe --build --preset release-wsl
 ```
 
-The release preset compiles for every GPU generation the toolkit supports, and leaves out kernel line info. The three programs in `bin\Release\` are the files attached to each release.
+The release preset compiles for every GPU generation the toolkit supports, and leaves out kernel line info. `bin\Release\particles.exe` is the file attached to each release.
 
 ## Testing
 
