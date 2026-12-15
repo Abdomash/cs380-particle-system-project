@@ -8,7 +8,7 @@
 
 A CS380 GPGPU project that builds every component step by step, from a naive baseline to an optimized kernel, and measures each step against the one before it.
 
-[![Release](https://img.shields.io/badge/release-v1.0.0-2a78d6)](https://github.com/Abdomash/cs380-particle-system-project/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.0.1-2a78d6)](https://github.com/Abdomash/cs380-particle-system-project/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1baf7a)](LICENSE)
 ![CUDA 12.8+](https://img.shields.io/badge/CUDA-12.8%2B-76B900?logo=nvidia&logoColor=white)
 ![OpenGL 4.6](https://img.shields.io/badge/OpenGL-4.6-5586A4?logo=opengl&logoColor=white)
@@ -42,12 +42,14 @@ A CS380 GPGPU project that builds every component step by step, from a naive bas
 
 ## Download
 
-1. Download `CS380-Particles-1.0.0-win64.zip` from the [latest release](https://github.com/Abdomash/cs380-particle-system-project/releases/latest).
+1. Download `CS380-Particles-1.0.1-win64.zip` from the [latest release](https://github.com/Abdomash/cs380-particle-system-project/releases/latest).
 2. Unzip it anywhere and double-click `particles.exe`.
 
 You need Windows 10 or 11, an NVIDIA GeForce RTX 20 series GPU or newer, and an NVIDIA driver from version 580 on. Nothing else needs to be installed.
 
 The program is not code-signed, so Windows SmartScreen may warn the first time. Click **More info**, then **Run anyway**.
+
+On a laptop with two GPUs, the program asks Windows for the NVIDIA one. If OpenGL still runs on the integrated GPU, CUDA cannot share buffers with it, so the viewer says so and copies each frame through the CPU. It looks the same but runs slower. To fix it, choose the NVIDIA GPU for `particles.exe` in the NVIDIA Control Panel (Manage 3D settings → Program Settings).
 
 ## Features
 
@@ -277,7 +279,7 @@ cd build-release                  # from WSL: the build-release folder next to t
 cpack -C Release
 ```
 
-The release preset compiles for every GPU generation the toolkit supports, and CPack writes `CS380-Particles-<version>-win64.zip` with the three programs, a short readme and the licenses.
+The release preset compiles for every GPU generation the toolkit supports and leaves out kernel line info, and CPack writes `CS380-Particles-<version>-win64.zip` with the three programs, a short readme and the licenses.
 
 ## Testing
 
@@ -332,7 +334,7 @@ The release preset compiles for every GPU generation the toolkit supports, and C
 <details>
 <summary><b>Result format</b></summary>
 
-Each run creates `results/<date>-<time>_<gpu>/` in the current directory:
+Each run creates `results/<date>-<time>_<gpu>/` in the current directory, or in `CS380-Particles` in the user folder if the current directory is read-only:
 
 | File | Contents |
 |---|---|
@@ -388,7 +390,7 @@ Step order and comparisons are defined in [`analysis/ladders.py`](analysis/ladde
 
 ```text
 src/
-├── common/   CUDA helpers, CPU/GPU shared math, PNG writer, system info
+├── common/   CUDA helpers, CPU/GPU shared math, PNG writer, GPU selection, system info
 ├── scan/     prefix-sum versions + block scans reused by the sort
 ├── sort/     depth keys, bitonic and radix sorts, CUB wrapper
 ├── sim/      particle model, scenes, simulation kernels

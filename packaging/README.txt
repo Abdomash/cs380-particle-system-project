@@ -18,6 +18,17 @@ Run
   Space     pause      R  restart      C  reset camera
   H         hide panels      F11  fullscreen      F12  screenshot
 
+Screenshots go to screenshots\ and benchmark results to results\, next to the
+program. If that folder is read-only, they go to CS380-Particles\ in your user
+folder instead.
+
+If it does not start
+  - "driver is missing or too old": install the latest driver from
+    nvidia.com/drivers.
+  - Laptop with two GPUs and a note about copying through the CPU: choose the
+    NVIDIA GPU for particles.exe in the NVIDIA Control Panel, under Manage 3D
+    settings, Program Settings.
+
 Other programs (run them from a terminal)
   particles_tests.exe             unit tests of every GPU kernel
   particles.exe --selftest        end-to-end rendering tests
